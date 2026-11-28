@@ -97,7 +97,7 @@ fn is_about(event: &FileEvent, path: &Path) -> bool {
 #[test]
 fn the_watcher_reports_a_new_file_within_two_seconds() {
     let dir = common::temp_dir("watch-new");
-    let watcher = FolderWatcher::start(std::slice::from_ref(&dir)).unwrap();
+    let watcher = FolderWatcher::start(&[dir.to_path_buf()]).unwrap();
     let path = dir.join("fresh.bmp");
 
     std::fs::write(&path, b"not really an image").unwrap();
@@ -113,7 +113,7 @@ fn the_watcher_reports_a_deleted_file() {
     let dir = common::temp_dir("watch-delete");
     let path = dir.join("old.bmp");
     std::fs::write(&path, b"x").unwrap();
-    let watcher = FolderWatcher::start(std::slice::from_ref(&dir)).unwrap();
+    let watcher = FolderWatcher::start(&[dir.to_path_buf()]).unwrap();
 
     std::fs::remove_file(&path).unwrap();
 
@@ -128,7 +128,7 @@ fn the_watcher_ignores_subfolders() {
     let dir = common::temp_dir("watch-flat");
     let sub = dir.join("sub");
     std::fs::create_dir(&sub).unwrap();
-    let watcher = FolderWatcher::start(std::slice::from_ref(&dir)).unwrap();
+    let watcher = FolderWatcher::start(&[dir.to_path_buf()]).unwrap();
     let inside: PathBuf = sub.join("deep.bmp");
 
     std::fs::write(&inside, b"x").unwrap();
@@ -149,7 +149,7 @@ fn the_watcher_reports_a_rename_as_gone_and_new() {
     let dir = common::temp_dir("watch-rename");
     let (from, to) = (dir.join("before.bmp"), dir.join("after.bmp"));
     std::fs::write(&from, b"x").unwrap();
-    let watcher = FolderWatcher::start(std::slice::from_ref(&dir)).unwrap();
+    let watcher = FolderWatcher::start(&[dir.to_path_buf()]).unwrap();
 
     std::fs::rename(&from, &to).unwrap();
 
@@ -187,7 +187,7 @@ fn a_watcher_whose_source_died_says_so_instead_of_idling() {
 fn a_folder_added_to_a_running_watcher_delivers_events() {
     let first = common::temp_dir("watch-add-first");
     let later = common::temp_dir("watch-add-later");
-    let mut watcher = FolderWatcher::start(std::slice::from_ref(&first)).unwrap();
+    let mut watcher = FolderWatcher::start(&[first.to_path_buf()]).unwrap();
     let path = later.join("late.bmp");
 
     watcher.add(&later).unwrap();
@@ -200,7 +200,7 @@ fn a_folder_added_to_a_running_watcher_delivers_events() {
 #[test]
 fn adding_a_missing_folder_is_an_error() {
     let dir = common::temp_dir("watch-add-missing");
-    let mut watcher = FolderWatcher::start(std::slice::from_ref(&dir)).unwrap();
+    let mut watcher = FolderWatcher::start(&[dir.to_path_buf()]).unwrap();
 
     assert!(watcher.add(&dir.join("gone")).is_err());
 }
@@ -208,7 +208,7 @@ fn adding_a_missing_folder_is_an_error() {
 #[test]
 fn a_removed_folder_stops_delivering_events() {
     let dir = common::temp_dir("watch-remove");
-    let mut watcher = FolderWatcher::start(std::slice::from_ref(&dir)).unwrap();
+    let mut watcher = FolderWatcher::start(&[dir.to_path_buf()]).unwrap();
     let path = dir.join("after.bmp");
 
     watcher.remove(&dir);
@@ -229,7 +229,7 @@ fn the_probe_says_a_file_in_a_missing_folder_is_missing() {
 #[test]
 fn the_probe_handles_paths_longer_than_260_characters() {
     let dir = common::temp_dir("probe-long");
-    let mut deep = dir.clone();
+    let mut deep = dir.to_path_buf();
     while deep.as_os_str().len() < 300 {
         deep.push("a-fairly-long-folder-name-to-pad-the-path");
     }
@@ -278,7 +278,7 @@ fn wait_for_event_in(folders: &WatchedFolders, seconds: u64, path: &Path) -> boo
 fn a_missing_folder_is_picked_up_once_it_exists() {
     let root = common::temp_dir("keep-missing");
     let later = root.join("later");
-    let mut folders = WatchedFolders::start(std::slice::from_ref(&later)).unwrap();
+    let mut folders = WatchedFolders::start(&[later.to_path_buf()]).unwrap();
     assert_eq!(folders.missing(), std::slice::from_ref(&later));
     assert!(folders.check().is_empty(), "still missing");
 
@@ -295,7 +295,7 @@ fn a_watched_folder_that_is_deleted_and_recreated_is_watched_again() {
     let root = common::temp_dir("keep-recreated");
     let shots = root.join("Screenshots");
     std::fs::create_dir(&shots).unwrap();
-    let mut folders = WatchedFolders::start(std::slice::from_ref(&shots)).unwrap();
+    let mut folders = WatchedFolders::start(&[shots.to_path_buf()]).unwrap();
     assert!(folders.check().is_empty());
 
     std::fs::remove_dir_all(&shots).unwrap();
@@ -344,7 +344,7 @@ fn a_folder_recreated_between_two_checks_is_watched_again() {
     let root = common::temp_dir("keep-quick");
     let shots = root.join("w");
     std::fs::create_dir(&shots).unwrap();
-    let mut folders = WatchedFolders::start(std::slice::from_ref(&shots)).unwrap();
+    let mut folders = WatchedFolders::start(&[shots.to_path_buf()]).unwrap();
     assert!(folders.check().is_empty());
 
     // Deleted and back within one check interval: `is_dir` never saw it gone.
@@ -363,4 +363,16 @@ fn a_folder_recreated_between_two_checks_is_watched_again() {
         wait_for_event_in(&folders, 2, &path),
         "events must flow after the folder was recreated"
     );
+}
+
+#[test]
+fn a_temp_dir_is_removed_when_dropped() {
+    let path = {
+        let dir = common::temp_dir("guard");
+        std::fs::write(dir.join("a.txt"), b"x").unwrap();
+        assert!(dir.is_dir());
+        dir.to_path_buf()
+    };
+
+    assert!(!path.exists(), "{} was left behind", path.display());
 }

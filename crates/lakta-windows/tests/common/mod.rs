@@ -134,10 +134,35 @@ pub fn write_bmp(image: &Rendered, path: &Path) {
     std::fs::write(path, out).expect("write BMP");
 }
 
-/// A fresh empty folder for one test, under the system temp folder.
-pub fn temp_dir(name: &str) -> std::path::PathBuf {
+/// A fresh empty folder for one test, under the system temp folder. It is
+/// deleted when the guard is dropped, so tests don't fill the disk with
+/// bitmaps. Derefs to `Path`, so `dir.join(..)` works as usual.
+pub struct TempDir(std::path::PathBuf);
+
+impl std::ops::Deref for TempDir {
+    type Target = std::path::Path;
+
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for TempDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        // Best effort: a file still open on Windows can block the delete.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn temp_dir(name: &str) -> TempDir {
     let dir = std::env::temp_dir().join(format!("lakta-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
-    dir
+    TempDir(dir)
 }

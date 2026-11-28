@@ -40,7 +40,8 @@ fn lakta_data_dir_is_inside_local_app_data() {
 
 #[test]
 fn a_normal_local_file_is_not_cloud_only() {
-    let path = common::temp_dir("attrs").join("local.txt");
+    let dir = common::temp_dir("attrs");
+    let path = dir.join("local.txt");
     std::fs::write(&path, b"hello").unwrap();
 
     assert!(!is_cloud_only(files::attributes(&path).unwrap()));

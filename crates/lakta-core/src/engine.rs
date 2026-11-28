@@ -538,11 +538,42 @@ mod tests {
         assert_eq!(local.rem_euclid(86_400), 15 * 3600);
     }
 
+    /// A scratch folder that is deleted when dropped (the tests would
+    /// otherwise leave one behind per run).
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn join(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_test_temp_dir_is_removed_when_dropped() {
+        let path = {
+            let dir = TempDir::new("lakta-engine-guard");
+            std::fs::write(dir.join("a.db"), b"x").unwrap();
+            dir.0.clone()
+        };
+
+        assert!(!path.exists(), "{} was left behind", path.display());
+    }
+
     #[test]
     fn an_index_from_an_older_version_is_rebuilt() {
-        let dir = std::env::temp_dir().join(format!("lakta-engine-v1-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("lakta-engine-v1");
         let db = dir.join("lakta.db");
         {
             // Ticket 02's schema, with one indexed screenshot.
@@ -1581,9 +1612,7 @@ mod tests {
 
     #[test]
     fn the_index_survives_reopening() {
-        let dir = std::env::temp_dir().join(format!("lakta-engine-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("lakta-engine");
         let db = dir.join("lakta.db");
         let ocr = || FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice");
 
