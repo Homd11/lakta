@@ -23,3 +23,8 @@
 
 - **Capture time:** attaching the clue at file-creation time needs a `created` time in `FileStat`. `GetFileAttributesExW` (used by `WindowsFiles::stat` since ticket 05) already returns it.
 - **Live versus reconciled:** the queue already marks backlog tasks apart from live ones, so reconciled files can skip the clue.
+- **Match the clue to the file's time, not "now".**
+  - Keep a short rolling history of recent foreground windows, each with the time it came to the front.
+  - Pick the window that was in front at the file's creation (or first-seen) timestamp, skipping the ignore list.
+  - Don't use whatever window is active when the watcher's readiness delay ends: a quick Alt+Tab right after snipping would log the wrong app.
+  - Test with fake foreground events and the fake clock: snip over app A, Alt+Tab to B 100 ms later, and the clue must still be A.
