@@ -1,0 +1,163 @@
+//! Tests for the live-indexing adapters: the real file probe, the folder
+//! watcher and the Videos known folder. All use generated files in temp dirs.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)] // test code may panic
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use lakta_core::engine::FileProbe;
+use lakta_core::files::is_cloud_only;
+use lakta_windows::files::WindowsFiles;
+use lakta_windows::folders;
+use lakta_windows::watcher::{FileEvent, FolderWatcher};
+
+#[test]
+fn the_probe_reports_size_time_and_attributes_of_a_file() {
+    let dir = common::temp_dir("probe-stat");
+    let path = dir.join("shot.png");
+    std::fs::write(&path, b"12345").unwrap();
+
+    let stat = WindowsFiles.stat(&path).unwrap();
+
+    assert_eq!(stat.size, 5);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    assert!(
+        (stat.modified - now).abs() < 60,
+        "modified {}",
+        stat.modified
+    );
+    assert!(!is_cloud_only(stat.attributes));
+}
+
+#[test]
+fn the_probe_says_a_missing_file_is_missing() {
+    let dir = common::temp_dir("probe-missing");
+
+    assert!(WindowsFiles.stat(&dir.join("nope.png")).is_none());
+}
+
+#[test]
+fn the_probe_lists_files_directly_inside_a_folder_only() {
+    let dir = common::temp_dir("probe-list");
+    std::fs::write(dir.join("a.png"), b"a").unwrap();
+    std::fs::write(dir.join("b.txt"), b"b").unwrap();
+    std::fs::create_dir(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("sub").join("c.png"), b"c").unwrap();
+
+    let mut files = WindowsFiles.list(&dir).unwrap();
+    files.sort();
+
+    assert_eq!(files, vec![dir.join("a.png"), dir.join("b.txt")]);
+}
+
+#[test]
+fn the_probe_cannot_list_a_missing_folder() {
+    let dir = common::temp_dir("probe-no-folder");
+
+    assert!(WindowsFiles.list(&dir.join("gone")).is_err());
+}
+
+#[test]
+fn videos_folder_is_an_absolute_path() {
+    let path = folders::videos().unwrap();
+
+    assert!(path.is_absolute(), "got {}", path.display());
+}
+
+/// Waits up to `seconds` for an event about `path` that satisfies `wanted`.
+fn wait_for(
+    watcher: &FolderWatcher,
+    seconds: u64,
+    wanted: impl Fn(&FileEvent) -> bool,
+) -> Option<FileEvent> {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        if let Some(event) = watcher.recv_timeout(left.min(Duration::from_millis(100))) {
+            if wanted(&event) {
+                return Some(event);
+            }
+        }
+    }
+    None
+}
+
+fn is_about(event: &FileEvent, path: &Path) -> bool {
+    match event {
+        FileEvent::Changed(p) | FileEvent::Removed(p) => p == path,
+    }
+}
+
+#[test]
+fn the_watcher_reports_a_new_file_within_two_seconds() {
+    let dir = common::temp_dir("watch-new");
+    let watcher = FolderWatcher::start(std::slice::from_ref(&dir)).unwrap();
+    let path = dir.join("fresh.bmp");
+
+    std::fs::write(&path, b"not really an image").unwrap();
+
+    let event = wait_for(&watcher, 2, |event| {
+        matches!(event, FileEvent::Changed(_)) && is_about(event, &path)
+    });
+    assert!(event.is_some(), "no event for the new file");
+}
+
+#[test]
+fn the_watcher_reports_a_deleted_file() {
+    let dir = common::temp_dir("watch-delete");
+    let path = dir.join("old.bmp");
+    std::fs::write(&path, b"x").unwrap();
+    let watcher = FolderWatcher::start(std::slice::from_ref(&dir)).unwrap();
+
+    std::fs::remove_file(&path).unwrap();
+
+    let event = wait_for(&watcher, 2, |event| {
+        matches!(event, FileEvent::Removed(_)) && is_about(event, &path)
+    });
+    assert!(event.is_some(), "no removal event");
+}
+
+#[test]
+fn the_watcher_ignores_subfolders() {
+    let dir = common::temp_dir("watch-flat");
+    let sub = dir.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let watcher = FolderWatcher::start(std::slice::from_ref(&dir)).unwrap();
+    let inside: PathBuf = sub.join("deep.bmp");
+
+    std::fs::write(&inside, b"x").unwrap();
+
+    let event = wait_for(&watcher, 1, |event| is_about(event, &inside));
+    assert!(event.is_none(), "watched a subfolder: {event:?}");
+}
+
+#[test]
+fn watching_a_folder_that_does_not_exist_is_an_error() {
+    let dir = common::temp_dir("watch-missing");
+
+    assert!(FolderWatcher::start(&[dir.join("gone")]).is_err());
+}
+
+#[test]
+fn the_watcher_reports_a_rename_as_gone_and_new() {
+    let dir = common::temp_dir("watch-rename");
+    let (from, to) = (dir.join("before.bmp"), dir.join("after.bmp"));
+    std::fs::write(&from, b"x").unwrap();
+    let watcher = FolderWatcher::start(std::slice::from_ref(&dir)).unwrap();
+
+    std::fs::rename(&from, &to).unwrap();
+
+    let gone = wait_for(&watcher, 2, |event| {
+        matches!(event, FileEvent::Removed(_)) && is_about(event, &from)
+    });
+    let new = wait_for(&watcher, 2, |event| {
+        matches!(event, FileEvent::Changed(_)) && is_about(event, &to)
+    });
+    assert!(gone.is_some(), "no event for the old name");
+    assert!(new.is_some(), "no event for the new name");
+}

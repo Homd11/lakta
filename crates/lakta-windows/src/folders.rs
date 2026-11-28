@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
-    FOLDERID_LocalAppData, FOLDERID_Screenshots, KF_FLAG_DONT_VERIFY, KNOWN_FOLDER_FLAG,
-    SHGetKnownFolderPath,
+    FOLDERID_LocalAppData, FOLDERID_Screenshots, FOLDERID_Videos, KF_FLAG_DONT_VERIFY,
+    KNOWN_FOLDER_FLAG, SHGetKnownFolderPath,
 };
 use windows::core::GUID;
 
@@ -39,4 +39,10 @@ fn known_folder(id: &GUID, flags: KNOWN_FOLDER_FLAG) -> Result<PathBuf> {
         CoTaskMemFree(Some(raw.0 as *const _));
         Ok(path)
     }
+}
+
+/// The user's Videos folder, wherever it was moved. Game Bar saves its
+/// clips and screenshots in `Captures` inside it.
+pub fn videos() -> Result<PathBuf> {
+    known_folder(&FOLDERID_Videos, KF_FLAG_DONT_VERIFY)
 }

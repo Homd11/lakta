@@ -10,6 +10,7 @@ pub mod folders;
 pub mod hotkey;
 pub mod ocr;
 pub mod system;
+pub mod watcher;
 
 /// Errors from Windows adapters.
 #[derive(Debug, thiserror::Error)]
@@ -20,6 +21,8 @@ pub enum Error {
     OcrLanguageNotInstalled(String),
     #[error("invalid image data: {0}")]
     InvalidImage(String),
+    #[error("could not watch folders: {0}")]
+    Watch(String),
     #[error("file error: {0}")]
     Io(#[from] std::io::Error),
 }

@@ -1,6 +1,6 @@
 //! Rules about which files Lakta reads.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Whether Lakta indexes this file, judged by its extension.
 pub fn is_indexable_image(path: &Path) -> bool {
@@ -119,5 +119,90 @@ mod tests {
         assert!(is_cloud_only(ATTR_ARCHIVE | ATTR_RECALL_ON_DATA_ACCESS));
         assert!(is_cloud_only(ATTR_RECALL_ON_OPEN));
         assert!(is_cloud_only(ATTR_OFFLINE));
+    }
+}
+
+/// The folders to watch: only `explicit` ones if the user gave any;
+/// otherwise the Screenshots folder, plus Game Bar's `Captures` folder
+/// inside Videos when it exists. Duplicates (ignoring case) are dropped.
+pub fn watch_folders(
+    explicit: &[PathBuf],
+    screenshots: &Path,
+    videos: Option<&Path>,
+    is_dir: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
+    let mut wanted: Vec<PathBuf> = if explicit.is_empty() {
+        let mut defaults = vec![screenshots.to_owned()];
+        // Only if it exists: most PCs never record a game clip.
+        defaults.extend(videos.map(|v| v.join("Captures")).filter(|c| is_dir(c)));
+        defaults
+    } else {
+        explicit.to_vec()
+    };
+    let mut seen = Vec::new();
+    wanted.retain(|folder| {
+        let key = folder.to_string_lossy().to_lowercase();
+        let new = !seen.contains(&key);
+        seen.push(key);
+        new
+    });
+    wanted
+}
+
+#[cfg(test)]
+mod watch_folder_tests {
+    use super::*;
+
+    fn exists(path: &Path) -> bool {
+        path.ends_with("Captures")
+    }
+
+    #[test]
+    fn by_default_watches_screenshots_and_game_bar_captures() {
+        let folders = watch_folders(
+            &[],
+            Path::new(r"C:\Pictures\Screenshots"),
+            Some(Path::new(r"C:\Videos")),
+            exists,
+        );
+
+        assert_eq!(
+            folders,
+            vec![
+                PathBuf::from(r"C:\Pictures\Screenshots"),
+                PathBuf::from(r"C:\Videos\Captures"),
+            ]
+        );
+    }
+
+    #[test]
+    fn game_bar_captures_are_skipped_when_the_folder_does_not_exist() {
+        let folders = watch_folders(
+            &[],
+            Path::new(r"C:\Pictures\Screenshots"),
+            Some(Path::new(r"C:\Videos")),
+            |_| false,
+        );
+
+        assert_eq!(folders, vec![PathBuf::from(r"C:\Pictures\Screenshots")]);
+    }
+
+    #[test]
+    fn without_a_videos_folder_only_screenshots_are_watched() {
+        let folders = watch_folders(&[], Path::new(r"C:\Shots"), None, exists);
+
+        assert_eq!(folders, vec![PathBuf::from(r"C:\Shots")]);
+    }
+
+    #[test]
+    fn explicit_folders_replace_the_defaults() {
+        let folders = watch_folders(
+            &[PathBuf::from(r"D:\Mine"), PathBuf::from(r"d:\mine")],
+            Path::new(r"C:\Shots"),
+            Some(Path::new(r"C:\Videos")),
+            exists,
+        );
+
+        assert_eq!(folders, vec![PathBuf::from(r"D:\Mine")]);
     }
 }

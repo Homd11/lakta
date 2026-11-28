@@ -19,3 +19,33 @@ pub fn attributes(path: &Path) -> Result<u32> {
     }
     Ok(attributes)
 }
+
+/// The real file probe: looks at files without opening them, so a
+/// cloud-only file is never downloaded.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WindowsFiles;
+
+impl lakta_core::engine::FileProbe for WindowsFiles {
+    fn stat(&self, path: &Path) -> Option<lakta_core::engine::FileStat> {
+        let metadata = std::fs::metadata(path).ok()?;
+        let modified = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_secs() as i64);
+        Some(lakta_core::engine::FileStat {
+            size: metadata.len(),
+            modified,
+            attributes: attributes(path).ok()?,
+        })
+    }
+
+    fn list(&self, folder: &Path) -> std::result::Result<Vec<std::path::PathBuf>, String> {
+        let entries = std::fs::read_dir(folder).map_err(|error| error.to_string())?;
+        Ok(entries
+            .filter_map(std::result::Result::ok)
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .map(|entry| entry.path())
+            .collect())
+    }
+}

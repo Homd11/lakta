@@ -4,6 +4,7 @@
 //! - `lakta bench` measures Windows OCR on a sample of screenshots and prints
 //!   aggregate numbers only (never recognized text, unless `--show-text`).
 //! - `lakta index` and `lakta search` index a folder and search it.
+//! - `lakta run` watches folders and indexes new screenshots as they appear.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,15 +15,17 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use lakta_core::bench::{ImageResult, Shape, classify_shape, per_language};
 use lakta_core::engine::Clock;
-use lakta_core::engine::Engine;
-use lakta_core::files::{count_folder, is_cloud_only, is_indexable_image};
+use lakta_core::engine::{Engine, Outcome};
+use lakta_core::files::{count_folder, is_cloud_only, is_indexable_image, watch_folders};
 use lakta_core::lang::default_ocr_languages;
 use lakta_core::ocr_merge::{EngineOutput, Word, merge};
 use lakta_core::query::civil_from_days;
 use lakta_core::sample::sample;
 use lakta_core::winver::{snipping_tool_saves_files, windows_product_name};
+use lakta_windows::files::WindowsFiles;
 use lakta_windows::ocr::WindowsRecognizer;
 use lakta_windows::system::WindowsClock;
+use lakta_windows::watcher::{FileEvent, FolderWatcher};
 use lakta_windows::{files, folders, hotkey, ocr, system};
 
 #[derive(Parser)]
@@ -72,6 +75,17 @@ enum Command {
         #[arg(long)]
         db: Option<PathBuf>,
     },
+    /// Watch your screenshot folders and index new screenshots as they
+    /// appear, until you press Ctrl+C.
+    Run {
+        /// Folder to watch (repeatable). Defaults to your Screenshots folder
+        /// and Game Bar's captures folder.
+        #[arg(long = "folder")]
+        folders: Vec<PathBuf>,
+        /// Database file. Defaults to Lakta's data folder.
+        #[arg(long)]
+        db: Option<PathBuf>,
+    },
     /// Search indexed screenshots.
     Search {
         /// Words to look for; every word must match.
@@ -87,6 +101,7 @@ fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Doctor => doctor(),
         Command::Index { folder, limit, db } => index(folder, limit, db),
+        Command::Run { folders, db } => run(folders, db),
         Command::Search { query, db } => search(&query.join(" "), db),
         Command::Bench {
             folder,
@@ -377,7 +392,8 @@ fn index(folder: Option<PathBuf>, limit: Option<usize>, db: Option<PathBuf>) -> 
     }
     let db = database_path(db)?;
     let engine = Engine::open(&db, WindowsRecognizer::new(&languages)?, WindowsClock)
-        .with_context(|| format!("opening {}", db.display()))?;
+        .with_context(|| format!("opening {}", db.display()))?
+        .with_probe(WindowsFiles);
 
     println!(
         "Indexing {} images from {} ({}) into {}",
@@ -406,6 +422,85 @@ fn index(folder: Option<PathBuf>, limit: Option<usize>, db: Option<PathBuf>) -> 
         started.elapsed().as_secs_f64()
     );
     Ok(())
+}
+
+/// How long `run` waits for file events before checking what's due.
+const RUN_TICK: Duration = Duration::from_millis(100);
+
+/// Watches folders and keeps the index current until Ctrl+C.
+fn run(folders: Vec<PathBuf>, db: Option<PathBuf>) -> Result<()> {
+    let explicit = folders
+        .iter()
+        .map(|folder| std::path::absolute(folder).with_context(|| folder.display().to_string()))
+        .collect::<Result<Vec<_>>>()?;
+    let screenshots = folders::screenshots().context("finding your Screenshots folder")?;
+    let videos = folders::videos().ok();
+    let folders = watch_folders(&explicit, &screenshots, videos.as_deref(), |path| {
+        path.is_dir()
+    });
+
+    let languages =
+        default_ocr_languages(&ocr::installed_languages()?, &ocr::preferred_languages()?);
+    if languages.is_empty() {
+        bail!("no OCR language installed on this PC");
+    }
+    let db = database_path(db)?;
+    let engine = Engine::open(&db, WindowsRecognizer::new(&languages)?, WindowsClock)
+        .with_context(|| format!("opening {}", db.display()))?
+        .with_probe(WindowsFiles);
+
+    // A folder that doesn't exist can't be watched (a new PC's Screenshots
+    // folder appears with the first snip), so it's skipped with a notice.
+    let (watched, missing): (Vec<_>, Vec<_>) = folders.iter().cloned().partition(|f| f.is_dir());
+    for folder in &missing {
+        eprintln!("Not watching {}: it doesn't exist yet.", folder.display());
+    }
+    if watched.is_empty() {
+        bail!("none of the folders to watch exist; pass an existing one with --folder");
+    }
+    let watcher = FolderWatcher::start(&watched)?;
+    // Catch up on whatever happened while Lakta wasn't running. After the
+    // watcher starts, so a file that lands in between isn't missed.
+    engine.reconcile(&folders)?;
+    for folder in &watched {
+        println!("Watching {} ({})", folder.display(), languages.join(", "));
+    }
+    println!("Press Ctrl+C to stop.");
+
+    let mut busy = false;
+    loop {
+        // After reading a file, check for events without waiting: the
+        // startup backlog shouldn't make new screenshots wait.
+        let mut event = watcher.recv_timeout(if busy { Duration::ZERO } else { RUN_TICK });
+        while let Some(current) = event {
+            match current {
+                FileEvent::Changed(path) => engine.file_changed(&path)?,
+                FileEvent::Removed(path) => engine.file_removed(&path)?,
+            }
+            event = watcher.recv_timeout(Duration::ZERO);
+        }
+
+        let outcomes = engine.process_due()?;
+        busy = !outcomes.is_empty();
+        for outcome in &outcomes {
+            report(outcome);
+        }
+    }
+}
+
+/// One line per file, naming the file only: never what's in it.
+fn report(outcome: &Outcome) {
+    let name = |path: &Path| {
+        path.file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+    };
+    match outcome {
+        Outcome::Indexed(path) => println!("indexed: {}", name(path)),
+        Outcome::Removed(path) => println!("removed: {}", name(path)),
+        Outcome::Failed { path, message } => {
+            println!("failed:  {} ({message})", name(path));
+        }
+    }
 }
 
 fn search(query: &str, db: Option<PathBuf>) -> Result<()> {
