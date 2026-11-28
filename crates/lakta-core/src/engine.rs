@@ -89,7 +89,7 @@ const MAX_RESULTS: i64 = 200;
 
 /// Bumped whenever the schema changes. An older index is rebuilt from
 /// scratch: it's a cache of the screenshots, which re-indexing restores.
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA: &str = "
     CREATE TABLE screenshot (
@@ -106,12 +106,17 @@ const SCHEMA: &str = "
         -- time still match, the file hasn't changed and isn't read again.
         size        INTEGER NOT NULL DEFAULT 0,
         modified    INTEGER NOT NULL DEFAULT 0,
-        -- 'failed' files keep a record so the next startup retries them.
+        -- 'failed' files keep a record so the next startup retries them;
+        -- 'skipped_cloud' files are known but cloud-only, never read.
         -- ('pending' is reserved for the background backlog.)
         status      TEXT NOT NULL DEFAULT 'indexed'
-                    CHECK (status IN ('pending', 'indexed', 'failed'))
+                    CHECK (status IN ('pending', 'indexed', 'failed', 'skipped_cloud')),
+        -- Hash of the file's bytes, computed once per file version. It finds
+        -- a renamed or moved file's record again. NULL when never hashed.
+        content_hash TEXT
     );
     CREATE INDEX screenshot_captured_at ON screenshot (captured_at);
+    CREATE INDEX screenshot_content_hash ON screenshot (content_hash);
     -- Normalized copies of everything searchable; rowid = screenshot.id.
     -- app, title and tags stay empty until the tickets that fill them.
     CREATE VIRTUAL TABLE search_index
@@ -168,13 +173,15 @@ impl<R: TextRecognizer> Engine<R> {
         // Remember the file's size and time, so a later `reconcile` can tell
         // it hasn't changed. A caller without a probe gets zeros and one
         // extra read at the next reconcile.
-        let (size, modified) = self
-            .probe
-            .stat(path)
-            .ok()
-            .flatten()
-            .map_or((0, captured_at * 1000), |stat| (stat.size, stat.modified));
-        self.read_and_store(path, size, modified, captured_at)
+        let stat = self.probe.stat(path).ok().flatten();
+        let (size, modified) =
+            stat.map_or((0, captured_at * 1000), |stat| (stat.size, stat.modified));
+        // Hash local files so a later rename can be recognised. Never a
+        // cloud-only file: reading it would download it.
+        let hash = stat
+            .filter(|stat| !crate::files::is_cloud_only(stat.attributes))
+            .and_then(|_| self.probe.content_hash(path).ok());
+        self.read_and_store(path, size, modified, captured_at, hash.as_deref())
     }
 
     /// OCRs `path` and stores the result as indexed.
@@ -184,6 +191,7 @@ impl<R: TextRecognizer> Engine<R> {
         size: u64,
         modified: i64,
         captured_at: i64,
+        content_hash: Option<&str>,
     ) -> Result<()> {
         let mut outputs = Vec::new();
         let (mut width, mut height) = (0, 0);
@@ -205,15 +213,7 @@ impl<R: TextRecognizer> Engine<R> {
         let merged = merge(&outputs);
         let text = merged.text();
         let words = serde_json::to_string(&merged.words().collect::<Vec<_>>())?;
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let folder = path
-            .parent()
-            .and_then(Path::file_name)
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let (name, folder) = name_and_folder(path);
 
         // One transaction: the row, and the search rows that go with it, are
         // all written or none are. (Otherwise stopping between statements
@@ -221,13 +221,15 @@ impl<R: TextRecognizer> Engine<R> {
         let tx = self.db.unchecked_transaction()?;
         let id: i64 = self.db.query_row(
             "INSERT INTO screenshot
-                     (path, text, words, width, height, captured_at, size, modified, status)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'indexed')
+                     (path, text, words, width, height, captured_at, size, modified, status,
+                      content_hash)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'indexed', ?9)
              ON CONFLICT (path) DO UPDATE SET
                  text = excluded.text, words = excluded.words,
                  width = excluded.width, height = excluded.height,
                  captured_at = excluded.captured_at, size = excluded.size,
-                 modified = excluded.modified, status = 'indexed'
+                 modified = excluded.modified, status = 'indexed',
+                 content_hash = excluded.content_hash
              RETURNING id",
             params![
                 path.to_string_lossy(),
@@ -237,7 +239,8 @@ impl<R: TextRecognizer> Engine<R> {
                 height,
                 captured_at,
                 size as i64,
-                modified
+                modified,
+                content_hash
             ],
             |row| row.get(0),
         )?;
@@ -290,7 +293,7 @@ impl<R: TextRecognizer> Engine<R> {
         if ranked {
             sql.push_str(
                 "FROM search_index JOIN screenshot s ON s.id = search_index.rowid
-                 WHERE search_index MATCH ?",
+                 WHERE search_index MATCH ? AND s.status = 'indexed'",
             );
             values.push(fts_expression(&query.long_terms).into());
         } else {
@@ -341,6 +344,20 @@ impl<R: TextRecognizer> Engine<R> {
         }
         Ok(hits)
     }
+}
+
+/// The file name and its folder's name, as stored for searching.
+fn name_and_folder(path: &Path) -> (String, String) {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let folder = path
+        .parent()
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    (name, folder)
 }
 
 /// Relevance, best first. Column weights, in schema order: name, folder,
@@ -949,6 +966,11 @@ mod tests {
         unlistable: Rc<RefCell<Vec<PathBuf>>>,
         /// Files whose `stat` fails with an error other than "missing".
         unreadable: Rc<RefCell<Vec<PathBuf>>>,
+        /// What each file holds; equal contents hash equal. By default a
+        /// file holds its own path, so two files differ unless the test says so.
+        contents: Rc<RefCell<BTreeMap<PathBuf, String>>>,
+        /// Every file whose bytes were read (hashed), in order.
+        hashed: Rc<RefCell<Vec<PathBuf>>>,
     }
 
     impl FakeDisk {
@@ -965,6 +987,27 @@ mod tests {
                 attributes: ATTR_ARCHIVE,
             };
             self.files.borrow_mut().insert(PathBuf::from(path), stat);
+            self.contents
+                .borrow_mut()
+                .entry(PathBuf::from(path))
+                .or_insert_with(|| path.to_owned());
+        }
+
+        /// Renames or moves a file; its contents and times go with it.
+        fn rename(&self, from: &str, to: &str) {
+            let stat = self.files.borrow_mut().remove(Path::new(from));
+            let content = self.contents.borrow_mut().remove(Path::new(from));
+            if let (Some(stat), Some(content)) = (stat, content) {
+                self.files.borrow_mut().insert(PathBuf::from(to), stat);
+                self.contents
+                    .borrow_mut()
+                    .insert(PathBuf::from(to), content);
+            }
+        }
+
+        /// How many times a file's bytes have been read.
+        fn hash_count(&self) -> usize {
+            self.hashed.borrow().len()
         }
 
         fn set_attributes(&self, path: &str, attributes: u32) {
@@ -1005,6 +1048,15 @@ mod tests {
                 .filter(|path| path.parent() == Some(folder))
                 .cloned()
                 .collect())
+        }
+
+        fn content_hash(&self, path: &Path) -> std::result::Result<String, String> {
+            self.hashed.borrow_mut().push(path.to_owned());
+            self.contents
+                .borrow()
+                .get(path)
+                .cloned()
+                .ok_or_else(|| "no such file".to_owned())
         }
     }
 
@@ -1089,6 +1141,251 @@ mod tests {
 
     fn removed(path: &str) -> Outcome {
         Outcome::Removed(PathBuf::from(path))
+    }
+
+    fn moved(from: &str, to: &str) -> Outcome {
+        Outcome::Moved {
+            from: PathBuf::from(from),
+            to: PathBuf::from(to),
+        }
+    }
+
+    fn skipped(path: &str) -> Outcome {
+        Outcome::SkippedCloud(PathBuf::from(path))
+    }
+
+    const RENAMED: &str = r"C:\Shots\invoice.png";
+
+    /// A file indexed from `BILL`, reading "electricity invoice".
+    fn live_with_bill() -> Live {
+        let live = Live::new(
+            FakeOcr::new(&["en-US"])
+                .reads(BILL, "en-US", 0, "electricity invoice")
+                .reads(RENAMED, "en-US", 0, "WRONG fresh read"),
+        );
+        live.disk.put(BILL, 4000, T0);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        live.run_for(5000);
+        assert_eq!(live.ocr_calls(), 1);
+        live
+    }
+
+    #[test]
+    fn a_cloud_only_file_is_skipped_without_reading_its_bytes() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 4000, T0);
+        live.disk.set_attributes(BILL, ATTR_RECALL_ON_DATA_ACCESS);
+
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+
+        assert_eq!(only(live.run_for(5000)), vec![skipped(BILL)]);
+        assert_eq!(live.ocr_calls(), 0);
+        assert_eq!(live.disk.hash_count(), 0);
+        assert!(live.engine.search("invoice").unwrap().is_empty());
+        assert!(live.engine.search("").unwrap().is_empty());
+        // Known, so the next startup leaves it alone.
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+        assert!(live.run_for(5000).is_empty());
+        assert_eq!(live.disk.hash_count(), 0);
+    }
+
+    #[test]
+    fn a_cloud_only_file_that_becomes_local_gets_indexed() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 4000, T0);
+        live.disk.set_attributes(BILL, ATTR_RECALL_ON_DATA_ACCESS);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        assert_eq!(only(live.run_for(5000)), vec![skipped(BILL)]);
+
+        // OneDrive downloads it: same size and time, attributes change.
+        live.disk.set_attributes(BILL, ATTR_ARCHIVE);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+
+        assert_eq!(only(live.run_for(5000)), vec![indexed(BILL)]);
+        assert_eq!(paths(&live.engine.search("invoice").unwrap()), vec![BILL]);
+        assert_eq!(live.engine.search("").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_cloud_only_file_that_becomes_local_while_off_is_indexed_at_startup() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 4000, T0);
+        live.disk.set_attributes(BILL, ATTR_RECALL_ON_DATA_ACCESS);
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+        assert_eq!(only(live.run_for(5000)), vec![skipped(BILL)]);
+
+        live.disk.set_attributes(BILL, ATTR_ARCHIVE);
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+
+        assert_eq!(only(live.run_for(5000)), vec![indexed(BILL)]);
+    }
+
+    #[test]
+    fn a_renamed_file_keeps_its_text_without_a_new_ocr_call() {
+        let live = live_with_bill();
+
+        live.disk.rename(BILL, RENAMED);
+        live.engine.file_removed(Path::new(BILL)).unwrap();
+        live.engine.file_changed(Path::new(RENAMED)).unwrap();
+
+        assert_eq!(only(live.run_for(10_000)), vec![moved(BILL, RENAMED)]);
+        assert_eq!(live.ocr_calls(), 1);
+        assert_eq!(
+            paths(&live.engine.search("electricity").unwrap()),
+            vec![RENAMED]
+        );
+        assert_eq!(
+            paths(&live.engine.search("invoice.png").unwrap()),
+            vec![RENAMED]
+        );
+        assert_eq!(
+            live.engine.text(Path::new(RENAMED)).unwrap().as_deref(),
+            Some("electricity invoice")
+        );
+        assert_eq!(live.engine.text(Path::new(BILL)).unwrap(), None);
+        // When it was taken follows the file, not the rename.
+        assert_eq!(
+            live.engine.search("electricity").unwrap()[0].captured_at,
+            T0
+        );
+    }
+
+    #[test]
+    fn a_rename_is_noticed_even_if_the_new_name_is_seen_first() {
+        let live = live_with_bill();
+
+        live.disk.rename(BILL, RENAMED);
+        live.engine.file_changed(Path::new(RENAMED)).unwrap();
+        live.engine.file_removed(Path::new(BILL)).unwrap();
+
+        assert_eq!(only(live.run_for(10_000)), vec![moved(BILL, RENAMED)]);
+        assert_eq!(live.ocr_calls(), 1);
+    }
+
+    #[test]
+    fn a_file_moved_to_another_watched_folder_keeps_its_text() {
+        let live = live_with_bill();
+        let elsewhere = r"C:\Moved\Screenshot 2026-11-27 150700.png";
+
+        live.disk.rename(BILL, elsewhere);
+        live.engine.file_removed(Path::new(BILL)).unwrap();
+        live.engine.file_changed(Path::new(elsewhere)).unwrap();
+
+        assert_eq!(only(live.run_for(10_000)), vec![moved(BILL, elsewhere)]);
+        assert_eq!(live.ocr_calls(), 1);
+        assert_eq!(
+            paths(&live.engine.search("moved").unwrap()),
+            vec![elsewhere]
+        );
+    }
+
+    #[test]
+    fn a_file_renamed_while_lakta_was_off_keeps_its_text() {
+        let live = live_with_bill();
+
+        live.disk.rename(BILL, RENAMED);
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+
+        assert_eq!(only(live.run_for(10_000)), vec![moved(BILL, RENAMED)]);
+        assert_eq!(live.ocr_calls(), 1);
+        assert_eq!(
+            paths(&live.engine.search("electricity").unwrap()),
+            vec![RENAMED]
+        );
+    }
+
+    #[test]
+    fn startup_removals_wait_behind_a_long_backlog_so_moves_are_still_found() {
+        let live = live_with_bill();
+        let renamed = r"C:\Shots\zz renamed.png";
+        for i in 0..20 {
+            live.disk
+                .put(&format!(r"C:\Shots\new{i:02}.png"), 100, T0 + 10);
+        }
+
+        live.disk.rename(BILL, renamed);
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+        let outcomes = only(live.run_for(30_000));
+
+        assert!(outcomes.contains(&moved(BILL, renamed)), "{outcomes:?}");
+        assert!(!outcomes.contains(&removed(BILL)), "{outcomes:?}");
+        assert_eq!(live.ocr_calls(), 1 + 20, "the rename needed no OCR");
+    }
+
+    #[test]
+    fn a_removal_never_runs_while_a_file_is_still_waiting_to_be_indexed() {
+        let live = live_with_bill();
+        live.disk.put(RENAMED, 100, T0 + 10);
+        live.engine.file_changed(Path::new(RENAMED)).unwrap();
+        live.disk.delete(BILL);
+        live.engine.file_removed(Path::new(BILL)).unwrap();
+
+        // The new file keeps growing for well over the grace delay.
+        for size in 0..24 {
+            live.disk.put(RENAMED, 100 + size, T0 + 10);
+            let got = live.step(250);
+            assert!(got.is_empty(), "at size {size}: {got:?}");
+        }
+
+        let outcomes = only(live.run_for(10_000));
+        assert!(outcomes.contains(&removed(BILL)), "{outcomes:?}");
+    }
+
+    #[test]
+    fn a_removal_waits_for_the_new_names_readiness_look() {
+        let live = live_with_bill();
+
+        live.disk.delete(BILL);
+        live.engine.file_removed(Path::new(BILL)).unwrap();
+
+        // Gone, but not yet forgotten: a rename's new name may still show up.
+        assert!(live.step(1000).is_empty());
+        assert_eq!(live.engine.search("electricity").unwrap().len(), 1);
+        assert_eq!(only(live.run_for(10_000)), vec![removed(BILL)]);
+    }
+
+    #[test]
+    fn a_different_new_file_is_not_mistaken_for_a_move() {
+        let live = live_with_bill();
+
+        live.disk.delete(BILL);
+        live.disk.put(RENAMED, 4000, T0 + 5);
+        live.engine.file_removed(Path::new(BILL)).unwrap();
+        live.engine.file_changed(Path::new(RENAMED)).unwrap();
+
+        let outcomes = only(live.run_for(10_000));
+
+        assert!(outcomes.contains(&indexed(RENAMED)), "{outcomes:?}");
+        assert!(outcomes.contains(&removed(BILL)), "{outcomes:?}");
+        assert_eq!(live.ocr_calls(), 2);
+    }
+
+    #[test]
+    fn a_copy_is_indexed_and_the_original_stays() {
+        let live = live_with_bill();
+
+        live.disk.put(RENAMED, 4000, T0);
+        live.disk
+            .contents
+            .borrow_mut()
+            .insert(PathBuf::from(RENAMED), BILL.to_owned());
+        live.engine.file_changed(Path::new(RENAMED)).unwrap();
+
+        assert_eq!(only(live.run_for(10_000)), vec![indexed(RENAMED)]);
+        assert_eq!(live.engine.search("").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn reconcile_does_not_hash_files_that_have_not_changed() {
+        let live = live_with_bill();
+        assert_eq!(live.disk.hash_count(), 1, "hashed once, when indexed");
+
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+        live.run_for(5000);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        live.run_for(5000);
+
+        assert_eq!(live.disk.hash_count(), 1);
     }
 
     #[test]
@@ -1189,7 +1486,7 @@ mod tests {
         live.disk.delete(BILL);
         live.engine.forget_folder(Path::new(SHOTS)).unwrap();
 
-        assert_eq!(only(live.run_for(2000)), vec![removed(BILL)]);
+        assert_eq!(only(live.run_for(5000)), vec![removed(BILL)]);
         assert!(live.engine.search("invoice").unwrap().is_empty());
         assert_eq!(live.engine.search("zulu").unwrap().len(), 1);
     }
@@ -1378,7 +1675,7 @@ mod tests {
         live.disk.delete(BILL);
         live.engine.file_removed(Path::new(BILL)).unwrap();
 
-        assert_eq!(only(live.run_for(1000)), vec![removed(BILL)]);
+        assert_eq!(only(live.run_for(5000)), vec![removed(BILL)]);
         assert!(live.engine.search("invoice").unwrap().is_empty());
         assert_eq!(live.engine.text(Path::new(BILL)).unwrap(), None);
     }
@@ -1393,7 +1690,7 @@ mod tests {
         live.disk.delete(BILL);
         live.engine.file_changed(Path::new(BILL)).unwrap();
 
-        assert_eq!(only(live.run_for(1000)), vec![removed(BILL)]);
+        assert_eq!(only(live.run_for(5000)), vec![removed(BILL)]);
     }
 
     #[test]
@@ -1564,7 +1861,7 @@ mod tests {
         live.engine.file_changed(Path::new(BILL)).unwrap();
         live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
 
-        assert!(live.run_for(5000).is_empty());
+        assert_eq!(only(live.run_for(5000)), vec![skipped(BILL)]);
         assert_eq!(live.ocr_calls(), 0);
     }
 
@@ -1576,7 +1873,7 @@ mod tests {
 
         live.disk.set_attributes(BILL, ATTR_RECALL_ON_DATA_ACCESS);
 
-        assert!(live.run_for(5000).is_empty());
+        assert_eq!(only(live.run_for(5000)), vec![skipped(BILL)]);
         assert_eq!(live.ocr_calls(), 0);
     }
 
