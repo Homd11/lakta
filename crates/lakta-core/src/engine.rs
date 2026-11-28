@@ -1142,6 +1142,42 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_folder_takes_its_records_out_of_search() {
+        let other = r"C:\Other\z.png";
+        let ocr = FakeOcr::new(&["en-US"])
+            .reads(BILL, "en-US", 0, "invoice")
+            .reads(other, "en-US", 0, "zulu");
+        let live = Live::new(ocr);
+        for path in [BILL, other] {
+            live.disk.put(path, 100, T0);
+            live.engine.file_changed(Path::new(path)).unwrap();
+        }
+        live.run_for(5000);
+
+        // The Screenshots folder was recycled.
+        live.disk.delete(BILL);
+        live.engine.forget_folder(Path::new(SHOTS)).unwrap();
+
+        assert_eq!(only(live.run_for(2000)), vec![removed(BILL)]);
+        assert!(live.engine.search("invoice").unwrap().is_empty());
+        assert_eq!(live.engine.search("zulu").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn forgetting_a_folder_keeps_files_that_still_exist() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 100, T0);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        live.run_for(5000);
+
+        // An unplugged drive's files can't be seen, but they aren't gone.
+        live.engine.forget_folder(Path::new(SHOTS)).unwrap();
+
+        assert!(live.run_for(2000).is_empty());
+        assert_eq!(live.engine.search("invoice").unwrap().len(), 1);
+    }
+
+    #[test]
     fn a_probe_error_is_not_taken_for_a_deletion() {
         let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
         live.disk.put(BILL, 4000, T0);

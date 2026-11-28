@@ -20,8 +20,10 @@ pub enum FileEvent {
     Changed(PathBuf),
     /// The file was deleted or renamed away.
     Removed(PathBuf),
-    /// The OS reported a problem (for example an overflowed buffer, or a
-    /// watched folder that was deleted), so events may have been missed.
+    /// The OS reported a problem, so events may have been missed. The
+    /// Windows backend does not report watch errors (not even for a deleted
+    /// watched folder): liveness there comes from `WatchedFolders::check`.
+    /// This is for backends that do.
     Error(String),
 }
 
@@ -83,6 +85,8 @@ impl FolderWatcher {
     }
 
     /// Stops watching `folder`, if it was watched (it may already be gone).
+    /// The OS watch is released asynchronously, so a few more events can
+    /// still arrive just after this returns.
     pub fn remove(&mut self, folder: &Path) {
         if let Some(watcher) = &mut self.watcher {
             // Failing just means it wasn't watched or the OS already
@@ -143,5 +147,78 @@ mod tests {
 
         assert_eq!(events.len(), 1);
         assert!(matches!(&events[0], FileEvent::Error(message) if message.contains("overflow")));
+    }
+}
+
+/// A folder that started or stopped existing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderChange {
+    /// It exists again (or for the first time) and is now watched.
+    Appeared(PathBuf),
+    /// It was deleted or moved away and is no longer watched.
+    Vanished(PathBuf),
+}
+
+/// A watcher that stays correct as folders come and go.
+///
+/// Windows doesn't tell the watcher that a watched folder was deleted, moved
+/// or recycled: the watch just goes quiet. So liveness comes from calling
+/// `check` now and then.
+pub struct WatchedFolders {
+    watcher: FolderWatcher,
+    watched: Vec<PathBuf>,
+    missing: Vec<PathBuf>,
+}
+
+impl WatchedFolders {
+    /// Watches the folders that exist; the others are picked up by `check`.
+    pub fn start(folders: &[PathBuf]) -> Result<Self> {
+        let (watched, missing): (Vec<_>, Vec<_>) =
+            folders.iter().cloned().partition(|folder| folder.is_dir());
+        Ok(Self {
+            watcher: FolderWatcher::start(&watched)?,
+            watched,
+            missing,
+        })
+    }
+
+    /// The folders being watched.
+    pub fn watched(&self) -> &[PathBuf] {
+        &self.watched
+    }
+
+    /// The folders that don't exist yet.
+    pub fn missing(&self) -> &[PathBuf] {
+        &self.missing
+    }
+
+    /// Waits up to `timeout` for the next event.
+    pub fn recv_timeout(&self, timeout: Duration) -> Poll {
+        self.watcher.recv_timeout(timeout)
+    }
+
+    /// Looks at which folders exist now and updates the watches.
+    pub fn check(&mut self) -> Vec<FolderChange> {
+        let mut changes = Vec::new();
+        let (alive, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.watched)
+            .into_iter()
+            .partition(|folder| folder.is_dir());
+        self.watched = alive;
+        for folder in gone {
+            // The OS watch is dead already; drop our side of it so the same
+            // path can be watched afresh when the folder comes back.
+            self.watcher.remove(&folder);
+            changes.push(FolderChange::Vanished(folder.clone()));
+            self.missing.push(folder);
+        }
+        for folder in std::mem::take(&mut self.missing) {
+            if folder.is_dir() && self.watcher.add(&folder).is_ok() {
+                changes.push(FolderChange::Appeared(folder.clone()));
+                self.watched.push(folder);
+            } else {
+                self.missing.push(folder);
+            }
+        }
+        changes
     }
 }

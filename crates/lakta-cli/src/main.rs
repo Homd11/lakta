@@ -25,7 +25,7 @@ use lakta_core::winver::{snipping_tool_saves_files, windows_product_name};
 use lakta_windows::files::WindowsFiles;
 use lakta_windows::ocr::WindowsRecognizer;
 use lakta_windows::system::WindowsClock;
-use lakta_windows::watcher::{FileEvent, FolderWatcher, Poll};
+use lakta_windows::watcher::{FileEvent, FolderChange, Poll, WatchedFolders};
 use lakta_windows::{files, folders, hotkey, ocr, system};
 
 #[derive(Parser)]
@@ -427,9 +427,9 @@ fn index(folder: Option<PathBuf>, limit: Option<usize>, db: Option<PathBuf>) -> 
 /// How long `run` waits for file events before checking what's due.
 const RUN_TICK: Duration = Duration::from_millis(100);
 
-/// How often `run` looks for watched folders that didn't exist yet. A cheap
-/// directory check, so a few seconds is plenty for a first screenshot.
-const MISSING_FOLDER_CHECK: Duration = Duration::from_secs(5);
+/// How often `run` checks that watched folders still exist, and watches new
+/// ones. It is a cheap directory check, so a few seconds is plenty.
+const FOLDER_CHECK: Duration = Duration::from_secs(5);
 
 /// Watches folders and keeps the index current until Ctrl+C.
 fn run(folders: Vec<PathBuf>, db: Option<PathBuf>) -> Result<()> {
@@ -453,20 +453,25 @@ fn run(folders: Vec<PathBuf>, db: Option<PathBuf>) -> Result<()> {
         .with_context(|| format!("opening {}", db.display()))?
         .with_probe(WindowsFiles);
 
-    // A folder that doesn't exist can't be watched yet (a new PC's
-    // Screenshots folder appears with the first snip). It's checked again
-    // every MISSING_FOLDER_CHECK and watched once it shows up.
-    let (watched, mut missing): (Vec<_>, Vec<_>) =
-        folders.iter().cloned().partition(|f| f.is_dir());
-    for folder in &missing {
+    // Folders that don't exist yet (a new PC's Screenshots folder appears
+    // with the first snip) are watched once they show up. Windows doesn't
+    // tell the watcher when a watched folder is deleted or recycled, so the
+    // same periodic check (`check`) also notices that and re-watches the
+    // folder when it comes back.
+    let mut folders = WatchedFolders::start(&folders)?;
+    for folder in folders.missing() {
         eprintln!("Waiting for {}: it doesn't exist yet.", folder.display());
     }
-    let mut watched = watched;
-    let mut watcher = FolderWatcher::start(&watched)?;
     // Catch up on whatever happened while Lakta wasn't running. After the
     // watcher starts, so a file that lands in between isn't missed.
-    engine.reconcile(&folders)?;
-    for folder in &watched {
+    let all: Vec<PathBuf> = folders
+        .watched()
+        .iter()
+        .chain(folders.missing())
+        .cloned()
+        .collect();
+    engine.reconcile(&all)?;
+    for folder in folders.watched() {
         println!("Watching {} ({})", folder.display(), languages.join(", "));
     }
     println!("Press Ctrl+C to stop.");
@@ -476,26 +481,18 @@ fn run(folders: Vec<PathBuf>, db: Option<PathBuf>) -> Result<()> {
     loop {
         // After reading a file, check for events without waiting: the
         // startup backlog shouldn't make new screenshots wait.
-        let mut poll = watcher.recv_timeout(if busy { Duration::ZERO } else { RUN_TICK });
+        let mut poll = folders.recv_timeout(if busy { Duration::ZERO } else { RUN_TICK });
+        let mut check_now = false;
         loop {
             match poll {
                 Poll::Event(FileEvent::Changed(path)) => engine.file_changed(&path)?,
                 Poll::Event(FileEvent::Removed(path)) => engine.file_removed(&path)?,
                 Poll::Event(FileEvent::Error(message)) => {
-                    // Events may have been missed (an overflowed buffer, or a
-                    // folder that was deleted or unmounted): look again.
+                    // The Windows backend doesn't report errors today, but
+                    // another one may: events may have been missed, so look
+                    // at the folders now and catch up.
                     eprintln!("Watcher problem ({message}); re-checking your folders.");
-                    for folder in watched
-                        .iter()
-                        .filter(|f| !f.is_dir())
-                        .cloned()
-                        .collect::<Vec<_>>()
-                    {
-                        watcher.remove(&folder);
-                        watched.retain(|w| w != &folder);
-                        missing.push(folder);
-                    }
-                    engine.reconcile(&watched)?;
+                    check_now = true;
                 }
                 Poll::Idle => break,
                 Poll::Disconnected => bail!(
@@ -503,26 +500,30 @@ fn run(folders: Vec<PathBuf>, db: Option<PathBuf>) -> Result<()> {
                      would no longer be noticed. Restart `lakta run`."
                 ),
             }
-            poll = watcher.recv_timeout(Duration::ZERO);
+            poll = folders.recv_timeout(Duration::ZERO);
         }
 
-        if !missing.is_empty() && last_folder_check.elapsed() >= MISSING_FOLDER_CHECK {
+        if check_now || last_folder_check.elapsed() >= FOLDER_CHECK {
             last_folder_check = Instant::now();
-            for folder in missing
-                .iter()
-                .filter(|f| f.is_dir())
-                .cloned()
-                .collect::<Vec<_>>()
-            {
-                match watcher.add(&folder) {
-                    Ok(()) => {
+            for change in folders.check() {
+                match change {
+                    FolderChange::Appeared(folder) => {
                         println!("Now watching {}", folder.display());
-                        missing.retain(|m| m != &folder);
-                        watched.push(folder.clone());
                         engine.reconcile(&[folder])?;
                     }
-                    Err(error) => eprintln!("Could not watch {}: {error}", folder.display()),
+                    FolderChange::Vanished(folder) => {
+                        eprintln!("Stopped watching {}: it is gone.", folder.display());
+                        // Deleted (its parent is still there), as opposed to
+                        // unreachable like an unplugged drive: stop showing
+                        // its screenshots. Files that still exist are kept.
+                        if folder.parent().is_some_and(Path::is_dir) {
+                            engine.forget_folder(&folder)?;
+                        }
+                    }
                 }
+            }
+            if check_now {
+                engine.reconcile(folders.watched())?;
             }
         }
 

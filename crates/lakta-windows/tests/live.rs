@@ -12,7 +12,7 @@ use lakta_core::engine::FileProbe;
 use lakta_core::files::is_cloud_only;
 use lakta_windows::files::WindowsFiles;
 use lakta_windows::folders;
-use lakta_windows::watcher::{FileEvent, FolderWatcher, Poll};
+use lakta_windows::watcher::{FileEvent, FolderChange, FolderWatcher, Poll, WatchedFolders};
 
 #[test]
 fn the_probe_reports_size_time_and_attributes_of_a_file() {
@@ -258,4 +258,55 @@ fn the_probe_reports_the_modified_time_in_milliseconds() {
     let stat = WindowsFiles.stat(&path).unwrap().unwrap();
 
     assert_eq!(stat.modified, 1_795_870_800_250);
+}
+
+fn wait_for_event_in(folders: &WatchedFolders, seconds: u64, path: &Path) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    while Instant::now() < deadline {
+        if let Poll::Event(event) = folders.recv_timeout(Duration::from_millis(100)) {
+            if is_about(&event, path) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[test]
+fn a_missing_folder_is_picked_up_once_it_exists() {
+    let root = common::temp_dir("keep-missing");
+    let later = root.join("later");
+    let mut folders = WatchedFolders::start(std::slice::from_ref(&later)).unwrap();
+    assert_eq!(folders.missing(), std::slice::from_ref(&later));
+    assert!(folders.check().is_empty(), "still missing");
+
+    std::fs::create_dir(&later).unwrap();
+    let path = later.join("a.bmp");
+
+    assert_eq!(folders.check(), vec![FolderChange::Appeared(later.clone())]);
+    std::fs::write(&path, b"x").unwrap();
+    assert!(wait_for_event_in(&folders, 2, &path));
+}
+
+#[test]
+fn a_watched_folder_that_is_deleted_and_recreated_is_watched_again() {
+    let root = common::temp_dir("keep-recreated");
+    let shots = root.join("Screenshots");
+    std::fs::create_dir(&shots).unwrap();
+    let mut folders = WatchedFolders::start(std::slice::from_ref(&shots)).unwrap();
+    assert!(folders.check().is_empty());
+
+    std::fs::remove_dir_all(&shots).unwrap();
+    assert_eq!(folders.check(), vec![FolderChange::Vanished(shots.clone())]);
+    assert_eq!(folders.missing(), std::slice::from_ref(&shots));
+
+    // Windows recreates the folder on the next snip.
+    std::fs::create_dir(&shots).unwrap();
+    assert_eq!(folders.check(), vec![FolderChange::Appeared(shots.clone())]);
+    let path = shots.join("snip.bmp");
+    std::fs::write(&path, b"x").unwrap();
+    assert!(
+        wait_for_event_in(&folders, 2, &path),
+        "events must flow after recreating the folder"
+    );
 }

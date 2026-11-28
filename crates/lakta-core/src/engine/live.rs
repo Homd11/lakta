@@ -448,3 +448,21 @@ impl<R: TextRecognizer> Engine<R> {
         }
     }
 }
+
+impl<R: TextRecognizer> Engine<R> {
+    /// A watched folder was deleted: queues removal of every record stored
+    /// directly inside it. Each file is looked at again before its record
+    /// goes, so files that still exist (an unplugged drive) are kept.
+    pub fn forget_folder(&self, folder: &Path) -> Result<()> {
+        let wanted = folder_key(folder);
+        for path in self.stored_paths()? {
+            if path
+                .parent()
+                .is_some_and(|parent| folder_key(parent) == wanted)
+            {
+                self.queue_removal(&path)?;
+            }
+        }
+        Ok(())
+    }
+}
