@@ -1,4 +1,4 @@
-//! Merging the output of several OCR languages (and tiles) into one clean
+//! Merging the output of several OCR languages (and tiles) into one lean
 //! text.
 //!
 //! Each Windows OCR engine also "reads" scripts it doesn't know and produces
@@ -500,6 +500,16 @@ mod tests {
 
         assert_eq!(merge(&english_first).text(), "2, 31}");
         assert_eq!(merge(&arabic_first).text(), "2, 31}");
+    }
+
+    #[test]
+    fn a_latin_word_beats_symbol_junk_in_the_same_spot() {
+        let outputs = [
+            engine("en-US", vec![word("Error", 0.0, 0.0)]),
+            engine("ar-SA", vec![word("][:", 0.0, 0.0)]),
+        ];
+
+        assert_eq!(merge(&outputs).text(), "Error");
     }
 
     #[test]

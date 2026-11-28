@@ -40,3 +40,34 @@ fn read_string(name: PCWSTR) -> Result<String> {
     let chars = (size as usize / 2).saturating_sub(1); // drop the trailing NUL
     Ok(String::from_utf16_lossy(&buffer[..chars]))
 }
+
+/// The real clock: system time and the Windows time zone (with daylight
+/// saving applied when it's in effect).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WindowsClock;
+
+impl lakta_core::engine::Clock for WindowsClock {
+    fn now(&self) -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs() as i64)
+    }
+
+    fn utc_offset(&self) -> i32 {
+        use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+
+        // TIME_ZONE_ID_DAYLIGHT (in SystemServices; not worth another feature).
+        const DAYLIGHT: u32 = 2;
+
+        let mut zone = TIME_ZONE_INFORMATION::default();
+        // SAFETY: `zone` is a valid, writable TIME_ZONE_INFORMATION.
+        let state = unsafe { GetTimeZoneInformation(&mut zone) };
+        // Windows' biases are minutes to *add* to local time to get UTC.
+        let bias = if state == DAYLIGHT {
+            zone.Bias + zone.DaylightBias
+        } else {
+            zone.Bias + zone.StandardBias
+        };
+        -bias * 60
+    }
+}

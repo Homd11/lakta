@@ -13,13 +13,16 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use lakta_core::bench::{ImageResult, Shape, classify_shape, per_language};
+use lakta_core::engine::Clock;
 use lakta_core::engine::Engine;
 use lakta_core::files::{count_folder, is_cloud_only, is_indexable_image};
 use lakta_core::lang::default_ocr_languages;
 use lakta_core::ocr_merge::{EngineOutput, Word, merge};
+use lakta_core::query::civil_from_days;
 use lakta_core::sample::sample;
 use lakta_core::winver::{snipping_tool_saves_files, windows_product_name};
 use lakta_windows::ocr::WindowsRecognizer;
+use lakta_windows::system::WindowsClock;
 use lakta_windows::{files, folders, hotkey, ocr, system};
 
 #[derive(Parser)]
@@ -373,7 +376,7 @@ fn index(folder: Option<PathBuf>, limit: Option<usize>, db: Option<PathBuf>) -> 
         bail!("no OCR language installed on this PC");
     }
     let db = database_path(db)?;
-    let engine = Engine::open(&db, WindowsRecognizer::new(&languages)?)
+    let engine = Engine::open(&db, WindowsRecognizer::new(&languages)?, WindowsClock)
         .with_context(|| format!("opening {}", db.display()))?;
 
     println!(
@@ -385,8 +388,11 @@ fn index(folder: Option<PathBuf>, limit: Option<usize>, db: Option<PathBuf>) -> 
     );
     let started = Instant::now();
     let mut failed = 0usize;
-    for (done, (path, _)) in images.iter().enumerate() {
-        if let Err(error) = engine.index_file(path) {
+    for (done, (path, modified)) in images.iter().enumerate() {
+        let captured_at = modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs() as i64);
+        if let Err(error) = engine.index_file(path, captured_at) {
             failed += 1;
             eprintln!("  skipped: {error}");
         }
@@ -408,13 +414,17 @@ fn search(query: &str, db: Option<PathBuf>) -> Result<()> {
         bail!("no index at {} yet; run `lakta index` first", db.display());
     }
     // Searching never runs OCR, so no languages are needed.
-    let engine = Engine::open(&db, WindowsRecognizer::new(&[])?)?;
+    let engine = Engine::open(&db, WindowsRecognizer::new(&[])?, WindowsClock)?;
     let hits = engine.search(query)?;
     if hits.is_empty() {
         println!("No matches for {query:?}.");
     }
     for hit in &hits {
-        println!("{}", hit.path.display());
+        println!(
+            "{}  {}",
+            local_time(hit.captured_at, WindowsClock.utc_offset()),
+            hit.path.display()
+        );
         if let Some(snippet) = &hit.snippet {
             println!("    {snippet}");
         }
@@ -545,4 +555,16 @@ fn list_or_none(items: &[String]) -> String {
     } else {
         items.join(", ")
     }
+}
+
+/// `YYYY-MM-DD HH:MM` in local time, for Unix seconds.
+fn local_time(unix_seconds: i64, utc_offset: i32) -> String {
+    let local = unix_seconds + i64::from(utc_offset);
+    let (year, month, day) = civil_from_days(local.div_euclid(86_400));
+    let minutes = local.rem_euclid(86_400) / 60;
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}",
+        minutes / 60,
+        minutes % 60
+    )
 }

@@ -75,3 +75,30 @@ fn releasing_a_hotkey_makes_it_available_again() {
 
     assert!(hotkey::is_available(unusual(24)));
 }
+
+#[test]
+fn the_windows_clock_reports_a_real_time_zone_offset() {
+    use lakta_core::engine::Clock;
+
+    let clock = system::WindowsClock;
+    let offset = clock.utc_offset();
+
+    // Real offsets run from UTC-12 to UTC+14, in quarter hours.
+    assert!(
+        (-12 * 3600..=14 * 3600).contains(&offset),
+        "offset {offset}"
+    );
+    assert_eq!(offset % 900, 0, "offset {offset}");
+}
+
+#[test]
+fn the_windows_clock_tells_the_current_time() {
+    use lakta_core::engine::Clock;
+
+    let system_now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+
+    assert!((system::WindowsClock.now() - system_now).abs() <= 2);
+}

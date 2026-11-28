@@ -8,6 +8,7 @@ use std::path::Path;
 
 use lakta_core::engine::Engine;
 use lakta_windows::ocr::{self, WindowsRecognizer};
+use lakta_windows::system::WindowsClock;
 
 /// The installed OCR languages for these prefixes, or `None` to skip.
 fn languages(prefixes: &[&str]) -> Option<Vec<String>> {
@@ -41,9 +42,10 @@ fn an_arabic_screenshot_is_found_by_an_arabic_word() {
         &chat,
     );
 
-    let engine = Engine::open_in_memory(WindowsRecognizer::new(&languages).unwrap()).unwrap();
-    engine.index_file(&bill).unwrap();
-    engine.index_file(&chat).unwrap();
+    let engine =
+        Engine::open_in_memory(WindowsRecognizer::new(&languages).unwrap(), WindowsClock).unwrap();
+    engine.index_file(&bill, 0).unwrap();
+    engine.index_file(&chat, 0).unwrap();
     let hits = engine.search("فاتورة").unwrap();
 
     assert_eq!(hits.len(), 1);
@@ -65,8 +67,9 @@ fn a_mixed_line_is_stored_without_cross_language_junk() {
         &path,
     );
 
-    let engine = Engine::open_in_memory(WindowsRecognizer::new(&languages).unwrap()).unwrap();
-    engine.index_file(&path).unwrap();
+    let engine =
+        Engine::open_in_memory(WindowsRecognizer::new(&languages).unwrap(), WindowsClock).unwrap();
+    engine.index_file(&path, 0).unwrap();
     let text = engine.text(Path::new(&path)).unwrap().unwrap();
 
     // "Invoic", not "Invoice": in about 1 of 8 runs, when tests start OCR
@@ -112,8 +115,9 @@ fn a_tall_screenshot_is_found_by_text_near_its_bottom() {
     let path = dir.join("scrolling.bmp");
     common::write_bmp(&common::render_lines(&lines, 1080, 3500, 22), &path);
 
-    let engine = Engine::open_in_memory(WindowsRecognizer::new(&languages).unwrap()).unwrap();
-    engine.index_file(&path).unwrap();
+    let engine =
+        Engine::open_in_memory(WindowsRecognizer::new(&languages).unwrap(), WindowsClock).unwrap();
+    engine.index_file(&path, 0).unwrap();
 
     assert_eq!(engine.search("charlie").unwrap().len(), 1);
     assert_eq!(engine.search("alpha").unwrap().len(), 1);
