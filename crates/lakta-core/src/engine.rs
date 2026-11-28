@@ -1085,6 +1085,56 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_write_is_read_soon_after_it_stops_growing() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 1000, T0);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        live.engine.process_due().unwrap();
+
+        // Two seconds of growing: a look every 250 ms sees a new size.
+        for i in 1..=8 {
+            live.disk.put(BILL, 1000 + i * 500, T0);
+            assert!(live.step(250).is_empty(), "still growing at step {i}");
+        }
+        assert_eq!(live.ocr_calls(), 0);
+
+        // The writer closes the file. It must not wait out a long backoff.
+        let outcomes = live.run_for(2000);
+        assert_eq!(outcomes.len(), 1, "{outcomes:?}");
+        assert_eq!(outcomes[0].1, indexed(BILL));
+        assert!(
+            outcomes[0].0 <= 500,
+            "took {} ms after it stopped",
+            outcomes[0].0
+        );
+    }
+
+    #[test]
+    fn a_file_that_never_stops_changing_fails_only_after_a_long_while() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 1000, T0);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+
+        let mut failed_after = None;
+        for i in 1..=400_i64 {
+            live.disk.put(BILL, 1000 + i as u64, T0);
+            let outcomes = live.step(250);
+            if let [Outcome::Failed { path, .. }] = outcomes.as_slice() {
+                assert_eq!(path, Path::new(BILL));
+                failed_after = Some(i * 250);
+                break;
+            }
+            assert!(outcomes.is_empty(), "{outcomes:?}");
+        }
+
+        let failed_after = failed_after.expect("never marked failed");
+        assert!(failed_after >= 60_000, "gave up after {failed_after} ms");
+        assert!(failed_after <= 62_000, "gave up after {failed_after} ms");
+        assert_eq!(live.ocr_calls(), 0, "never read while changing");
+        assert!(live.engine.search("").unwrap().is_empty());
+    }
+
+    #[test]
     fn a_file_that_cannot_be_read_yet_is_retried_then_indexed() {
         let ocr = FakeOcr::new(&["en-US"])
             .reads(BILL, "en-US", 0, "invoice")

@@ -20,9 +20,15 @@ use crate::files::{is_cloud_only, is_indexable_image};
 /// the OCR itself, and the caller's polling tick).
 const STABLE_INTERVAL_MS: i64 = 250;
 
-/// How long to wait after a failed attempt (a file still growing, or one
-/// Windows can't decode yet), indexed by how many attempts have failed so far
-/// minus one. Doubling covers a slow disk or a big file without hammering it.
+/// How long a file may keep changing before Lakta gives up on it. A file that
+/// is still being written is looked at every `STABLE_INTERVAL_MS` (so it's
+/// read right after the writer stops, without using up retries); this only
+/// bounds files that never settle, such as a log renamed to `.png`.
+const MAX_CHANGING_MS: i64 = 60_000;
+
+/// How long to wait after a failed read (a file Windows can't decode yet),
+/// indexed by how many reads have failed so far minus one. Doubling covers
+/// a slow disk without hammering it.
 /// One failure past the last step and the file is marked `failed` (six
 /// attempts, roughly 8 seconds); the next startup tries it again.
 const RETRY_BACKOFF_MS: [i64; 5] = [250, 500, 1000, 2000, 4000];
@@ -73,6 +79,8 @@ pub(super) struct Task {
     /// Size and modified time at the last look; the file is ready when two
     /// looks agree.
     seen: Option<(u64, i64)>,
+    /// When it was first queued, in Unix milliseconds.
+    started: i64,
     failures: usize,
 }
 
@@ -217,6 +225,7 @@ impl<R: TextRecognizer> Engine<R> {
                         due: now,
                         backlog,
                         seen: None,
+                        started: now,
                         failures: 0,
                     },
                 );
@@ -237,6 +246,7 @@ impl<R: TextRecognizer> Engine<R> {
             due: self.clock.now_millis(),
             backlog: false,
             seen: None,
+            started: self.clock.now_millis(),
             failures: 0,
         };
         self.queue.borrow_mut().insert(key(path), task);
@@ -261,16 +271,17 @@ impl<R: TextRecognizer> Engine<R> {
         if task.seen != Some(looks) {
             // First look, or the file changed since the last one: it may
             // still be being written, so look again later.
-            let delay = if task.seen.is_none() {
-                STABLE_INTERVAL_MS
-            } else {
-                match self.fail(&mut task, "the file kept changing", &stat, outcomes)? {
-                    Retry::Later(delay) => delay,
-                    Retry::GaveUp => return Ok(false),
-                }
-            };
+            if task.seen.is_some() && now - task.started >= MAX_CHANGING_MS {
+                self.mark_failed(&task.path, &stat)?;
+                outcomes.push(Outcome::Failed {
+                    path: task.path,
+                    message: "the file kept changing".to_owned(),
+                });
+                return Ok(false);
+            }
+
             task.seen = Some(looks);
-            self.requeue(task, now + delay);
+            self.requeue(task, now + STABLE_INTERVAL_MS);
             return Ok(false);
         }
 
