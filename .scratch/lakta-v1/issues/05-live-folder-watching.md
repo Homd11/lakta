@@ -10,14 +10,14 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Engine tests use a fake file probe and a fake clock.
-- [ ] A file that appears gets indexed.
-- [ ] A half-written file is retried, then indexed.
-- [ ] A file that keeps failing is marked failed after the retry limit, and retried on the next start.
-- [ ] A deleted file disappears from search.
-- [ ] Reconciliation catches files added and removed while Lakta was off.
-- [ ] Non-image files are ignored.
-- [ ] A change to file attributes only doesn't trigger a new OCR pass.
-- [ ] Manual check: after a Win+Shift+S snip, `lakta search` finds it within 3 seconds.
+- [x] Engine tests use a fake file probe and a fake clock.
+- [x] A file that appears gets indexed.
+- [x] A half-written file is retried, then indexed.
+- [x] A file that keeps failing is marked failed after the retry limit, and retried on the next start.
+- [x] A deleted file disappears from search.
+- [x] Reconciliation catches files added and removed while Lakta was off.
+- [x] Non-image files are ignored.
+- [x] A change to file attributes only doesn't trigger a new OCR pass.
+- [x] Manual check: after a Win+Shift+S snip, `lakta search` finds it within 3 seconds.
