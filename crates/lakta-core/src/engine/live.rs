@@ -386,6 +386,7 @@ impl<R: TextRecognizer> Engine<R> {
     /// Keeps a record of a file that couldn't be read, with nothing
     /// searchable, so the next `reconcile` knows to try it again.
     fn mark_failed(&self, path: &Path, stat: &FileStat) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
         let id: i64 = self.db.query_row(
             "INSERT INTO screenshot
                      (path, text, words, width, height, captured_at, size, modified, status)
@@ -402,7 +403,9 @@ impl<R: TextRecognizer> Engine<R> {
             ],
             |row| row.get(0),
         )?;
-        self.delete_search_rows(id)
+        self.delete_search_rows(id)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Deletes the record of `path`; false if there was none.
@@ -418,9 +421,11 @@ impl<R: TextRecognizer> Engine<R> {
         let Some(id) = id else {
             return Ok(false);
         };
+        let tx = self.db.unchecked_transaction()?;
         self.delete_search_rows(id)?;
         self.db
             .execute("DELETE FROM screenshot WHERE id = ?1", [id])?;
+        tx.commit()?;
         Ok(true)
     }
 }

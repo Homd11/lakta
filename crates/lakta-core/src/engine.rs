@@ -215,6 +215,10 @@ impl<R: TextRecognizer> Engine<R> {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
 
+        // One transaction: the row, and the search rows that go with it, are
+        // all written or none are. (Otherwise stopping between statements
+        // could leave a file marked indexed that search cannot find.)
+        let tx = self.db.unchecked_transaction()?;
         let id: i64 = self.db.query_row(
             "INSERT INTO screenshot
                      (path, text, words, width, height, captured_at, size, modified, status)
@@ -248,6 +252,7 @@ impl<R: TextRecognizer> Engine<R> {
                 params![id, name, folder, body],
             )?;
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -1100,6 +1105,40 @@ mod tests {
 
         assert_eq!(live.run_for(5000).len(), 1);
         assert_eq!(live.ocr_calls(), 1);
+    }
+
+    #[test]
+    fn a_write_that_fails_partway_leaves_the_file_to_be_read_again() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 4000, T0);
+        // Break the second search table, so the write fails after the
+        // screenshot row and the first search table were written (as if
+        // Lakta were stopped between the statements).
+        live.engine
+            .db
+            .execute_batch("DROP TABLE search_words")
+            .unwrap();
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        let mut failed = false;
+        for _ in 0..20 {
+            live.advance(250);
+            failed |= live.engine.process_due().is_err();
+        }
+        assert!(failed, "the broken write should surface as an error");
+
+        // Repaired; the next start must not believe the file is indexed.
+        live.engine
+            .db
+            .execute_batch(
+                "CREATE VIRTUAL TABLE search_words
+                 USING fts5(name, folder, body, app, title, tags, tokenize = 'unicode61')",
+            )
+            .unwrap();
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+
+        assert_eq!(only(live.run_for(5000)), vec![indexed(BILL)]);
+        assert_eq!(live.ocr_calls(), 2);
+        assert_eq!(paths(&live.engine.search("invoice").unwrap()), vec![BILL]);
     }
 
     #[test]
