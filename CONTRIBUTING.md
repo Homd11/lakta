@@ -21,7 +21,8 @@ The workspace has three crates:
 
 - `lakta-core`: the platform-independent engine (search, normalization, OCR
   merge, SQLite index).
-- `lakta-windows`: thin adapters over Windows APIs (OCR, folders, hotkeys).
+- `lakta-windows`: thin adapters over Windows APIs (OCR, known folders,
+  hotkeys, the file-system probe and the folder watcher).
 - `lakta-cli`: the `lakta` command-line tool.
 
 ## Checks every change must pass
@@ -45,7 +46,8 @@ holding the same hotkeys; run again.
   expect, then make it pass.
 - **One test seam.** The behavior lives in `lakta-core` behind the `Engine`
   API (`crates/lakta-core/src/engine.rs`) and is tested with fake ports (a fake
-  OCR, a fake clock) and an in-memory database. Windows adapters stay thin and
+  OCR, a fake clock, and a fake file system behind the `FileProbe` port: see
+  `FakeDisk` in the engine tests) and an in-memory database. Windows adapters stay thin and
   are tested against the real Windows APIs. Test what a user can observe, not
   internal tables or calls.
 - No `unwrap` or `expect` outside tests. Use `thiserror` for library errors and
@@ -63,8 +65,8 @@ logs and README images. Tests make their own images: see
 `crates/lakta-windows/tests/common/mod.rs`, which renders text to pixels with
 GDI. `.gitignore` blocks `*.png`, `*.jpg`, `*.jpeg` and `*.bmp` everywhere
 except `docs/images/`, which is for README pictures that contain no personal
-data. Paths printed by `lakta doctor` include your Windows user name; remove
-it before sharing.
+data. Paths printed by `lakta doctor` and the folder paths printed by
+`lakta run` include your Windows user name; remove it before sharing.
 
 ## Adding language support
 

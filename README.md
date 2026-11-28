@@ -6,8 +6,9 @@ Lakta finds your screenshots by the text inside them. It reads each screenshot
 with the OCR built into Windows, keeps the text in a small local database, and
 searches it in English and Arabic.
 
-> **Early version.** Only the command-line tool (`lakta`) works so far. The tray
-> app, search window and live folder watching are still being built.
+> **Early version.** Only the command-line tool (`lakta`) works so far,
+> including live folder watching (`lakta run`). The tray app and search window
+> are still being built.
 
 ## Privacy
 
@@ -41,6 +42,7 @@ The program is `target\release\lakta.exe`.
 ```
 lakta doctor
 lakta index <folder> [--limit N] [--db FILE]
+lakta run [--folder DIR]... [--db FILE]
 lakta search <words> [--db FILE]
 lakta bench [folder] [--sample N] [--workers 1,2,4]
 ```
@@ -51,6 +53,13 @@ lakta bench [folder] [--sample N] [--workers 1,2,4]
   posting the output publicly.
 - `lakta index <folder>` reads every image in the folder, newest first, and
   stores the text it finds. With no folder it uses your Screenshots folder.
+- `lakta run` watches your Screenshots folder (and Game Bar's captures folder
+  if you have one), or only the folders you pass with `--folder` (repeatable),
+  and indexes each new screenshot within a few seconds. It also catches up on
+  changes made while it wasn't running. It runs until you press Ctrl+C. It
+  prints the full path of each folder it watches, which includes your Windows
+  user name, so remove it before posting the output publicly; for each file it
+  prints only the file name.
 - `lakta search <words>` finds the indexed screenshots that contain every word.
   Dates in the query, such as `yesterday`, narrow the results.
 - `lakta bench` measures OCR speed on a sample of your screenshots and prints
