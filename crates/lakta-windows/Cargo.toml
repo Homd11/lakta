@@ -9,6 +9,7 @@ rust-version.workspace = true
 
 [dependencies]
 lakta-core = { path = "../lakta-core" }
+notify = { version = "8", default-features = false }
 thiserror = "2.0"
 
 [target.'cfg(windows)'.dependencies.windows]

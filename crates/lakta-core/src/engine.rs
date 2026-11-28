@@ -4,6 +4,7 @@
 //! through the `TextRecognizer` port, so tests drive it with a fake OCR and
 //! an in-memory database.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use rusqlite::types::Value;
@@ -12,6 +13,10 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use crate::normalize::{normalize, normalize_with_map};
 use crate::ocr_merge::{EngineOutput, Word, merge};
 use crate::query::{Query, parse};
+
+mod live;
+
+pub use live::{FileProbe, FileStat, Outcome};
 
 /// What one OCR language recognized in one image.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,6 +43,10 @@ pub trait Clock {
     fn now(&self) -> i64;
     /// How many seconds local time is ahead of UTC.
     fn utc_offset(&self) -> i32;
+    /// Now, in Unix milliseconds: retry delays are shorter than a second.
+    fn now_millis(&self) -> i64 {
+        self.now() * 1000
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -70,6 +79,9 @@ pub struct Engine<R> {
     db: Connection,
     recognizer: R,
     clock: Box<dyn Clock>,
+    probe: Box<dyn FileProbe>,
+    /// Files waiting to be indexed or removed (see `live`).
+    queue: RefCell<live::Queue>,
 }
 
 /// Most results a search returns.
@@ -77,7 +89,7 @@ const MAX_RESULTS: i64 = 200;
 
 /// Bumped whenever the schema changes. An older index is rebuilt from
 /// scratch: it's a cache of the screenshots, which re-indexing restores.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = "
     CREATE TABLE screenshot (
@@ -88,7 +100,15 @@ const SCHEMA: &str = "
         width       INTEGER NOT NULL,
         height      INTEGER NOT NULL,
         -- When the screenshot was taken, in Unix seconds.
-        captured_at INTEGER NOT NULL
+        captured_at INTEGER NOT NULL,
+        -- What the file looked like when it was read: if size and modified
+        -- time still match, the file hasn't changed and isn't read again.
+        size        INTEGER NOT NULL DEFAULT 0,
+        modified    INTEGER NOT NULL DEFAULT 0,
+        -- 'failed' files keep a record so the next startup retries them.
+        -- ('pending' is reserved for the background backlog.)
+        status      TEXT NOT NULL DEFAULT 'indexed'
+                    CHECK (status IN ('pending', 'indexed', 'failed'))
     );
     CREATE INDEX screenshot_captured_at ON screenshot (captured_at);
     -- Normalized copies of everything searchable; rowid = screenshot.id.
@@ -128,12 +148,40 @@ impl<R: TextRecognizer> Engine<R> {
             db,
             recognizer,
             clock,
+            probe: Box::new(live::NoFiles),
+            queue: RefCell::default(),
         })
+    }
+
+    /// Uses `probe` to look at the file system. Without one, the engine
+    /// sees no files, which is all a search-only caller needs.
+    #[must_use]
+    pub fn with_probe(mut self, probe: impl FileProbe + 'static) -> Self {
+        self.probe = Box::new(probe);
+        self
     }
 
     /// Reads `path` with every enabled OCR language and (re)indexes it.
     /// `captured_at` is when the screenshot was taken, in Unix seconds.
     pub fn index_file(&self, path: &Path, captured_at: i64) -> Result<()> {
+        // Remember the file's size and time, so a later `reconcile` can tell
+        // it hasn't changed. A caller without a probe gets zeros and one
+        // extra read at the next reconcile.
+        let (size, modified) = self
+            .probe
+            .stat(path)
+            .map_or((0, captured_at), |stat| (stat.size, stat.modified));
+        self.read_and_store(path, size, modified, captured_at)
+    }
+
+    /// OCRs `path` and stores the result as indexed.
+    fn read_and_store(
+        &self,
+        path: &Path,
+        size: u64,
+        modified: i64,
+        captured_at: i64,
+    ) -> Result<()> {
         let mut outputs = Vec::new();
         let (mut width, mut height) = (0, 0);
         for language in self.recognizer.languages() {
@@ -165,12 +213,14 @@ impl<R: TextRecognizer> Engine<R> {
             .unwrap_or_default();
 
         let id: i64 = self.db.query_row(
-            "INSERT INTO screenshot (path, text, words, width, height, captured_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO screenshot
+                     (path, text, words, width, height, captured_at, size, modified, status)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'indexed')
              ON CONFLICT (path) DO UPDATE SET
                  text = excluded.text, words = excluded.words,
                  width = excluded.width, height = excluded.height,
-                 captured_at = excluded.captured_at
+                 captured_at = excluded.captured_at, size = excluded.size,
+                 modified = excluded.modified, status = 'indexed'
              RETURNING id",
             params![
                 path.to_string_lossy(),
@@ -178,14 +228,15 @@ impl<R: TextRecognizer> Engine<R> {
                 words,
                 width,
                 height,
-                captured_at
+                captured_at,
+                size as i64,
+                modified
             ],
             |row| row.get(0),
         )?;
         let (name, folder, body) = (normalize(&name), normalize(&folder), normalize(&text));
+        self.delete_search_rows(id)?;
         for table in ["search_index", "search_words"] {
-            self.db
-                .execute(&format!("DELETE FROM {table} WHERE rowid = ?1"), [id])?;
             self.db.execute(
                 &format!(
                     "INSERT INTO {table} (rowid, name, folder, body, app, title, tags)
@@ -197,12 +248,20 @@ impl<R: TextRecognizer> Engine<R> {
         Ok(())
     }
 
+    fn delete_search_rows(&self, id: i64) -> Result<()> {
+        for table in ["search_index", "search_words"] {
+            self.db
+                .execute(&format!("DELETE FROM {table} WHERE rowid = ?1"), [id])?;
+        }
+        Ok(())
+    }
+
     /// The merged OCR text stored for `path`, if it has been indexed.
     pub fn text(&self, path: &Path) -> Result<Option<String>> {
         Ok(self
             .db
             .query_row(
-                "SELECT text FROM screenshot WHERE path = ?1",
+                "SELECT text FROM screenshot WHERE path = ?1 AND status = 'indexed'",
                 [path.to_string_lossy()],
                 |row| row.get(0),
             )
@@ -227,7 +286,8 @@ impl<R: TextRecognizer> Engine<R> {
             );
             values.push(fts_expression(&query.long_terms).into());
         } else {
-            sql.push_str("FROM screenshot s WHERE 1 = 1");
+            // Files that failed to read have a record but nothing to show.
+            sql.push_str("FROM screenshot s WHERE s.status = 'indexed'");
         }
         if !query.short_terms.is_empty() {
             sql.push_str(
@@ -356,6 +416,10 @@ mod tests {
         languages: Vec<String>,
         files: HashMap<PathBuf, HashMap<String, Vec<Word>>>,
         failing: Vec<PathBuf>,
+        /// Files whose next N recognitions fail, then succeed.
+        flaky: RefCell<HashMap<PathBuf, usize>>,
+        /// How many times `recognize` has been called.
+        calls: std::cell::Cell<usize>,
     }
 
     impl FakeOcr {
@@ -392,6 +456,12 @@ mod tests {
             self.failing.push(PathBuf::from(path));
             self
         }
+
+        /// Like a half-written file: the first `times` reads of it fail.
+        fn fails_times(self, path: &str, times: usize) -> Self {
+            self.flaky.borrow_mut().insert(PathBuf::from(path), times);
+            self
+        }
     }
 
     impl TextRecognizer for FakeOcr {
@@ -404,8 +474,15 @@ mod tests {
             path: &Path,
             language: &str,
         ) -> std::result::Result<Recognized, String> {
+            self.calls.set(self.calls.get() + 1);
             if self.failing.iter().any(|failing| failing == path) {
                 return Err("decoder error".to_owned());
+            }
+            if let Some(left) = self.flaky.borrow_mut().get_mut(path) {
+                if *left > 0 {
+                    *left -= 1;
+                    return Err("not a complete image yet".to_owned());
+                }
             }
             let words = self
                 .files
@@ -812,6 +889,520 @@ mod tests {
         let engine = Engine::open_in_memory(FakeOcr::new(&["en-US"]), fixed_clock()).unwrap();
 
         assert_eq!(engine.text(Path::new(BILL)).unwrap(), None);
+    }
+
+    // ---- Live indexing: a fake file system and a clock the test advances.
+
+    use std::cell::Cell;
+    use std::collections::BTreeMap;
+    use std::rc::Rc;
+
+    const SHOTS: &str = r"C:\Shots";
+    const ATTR_ARCHIVE: u32 = 0x20;
+    const ATTR_PINNED: u32 = 0x0008_0000;
+    const ATTR_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+    const T0: i64 = 1_795_800_000;
+
+    /// A fake disk the test edits; clones share the same files.
+    #[derive(Clone, Default)]
+    struct FakeDisk {
+        files: Rc<RefCell<BTreeMap<PathBuf, FileStat>>>,
+        unlistable: Rc<RefCell<Vec<PathBuf>>>,
+    }
+
+    impl FakeDisk {
+        fn put(&self, path: &str, size: u64, modified: i64) {
+            let stat = FileStat {
+                size,
+                modified,
+                attributes: ATTR_ARCHIVE,
+            };
+            self.files.borrow_mut().insert(PathBuf::from(path), stat);
+        }
+
+        fn set_attributes(&self, path: &str, attributes: u32) {
+            if let Some(stat) = self.files.borrow_mut().get_mut(Path::new(path)) {
+                stat.attributes = attributes;
+            }
+        }
+
+        fn delete(&self, path: &str) {
+            self.files.borrow_mut().remove(Path::new(path));
+        }
+
+        fn make_unlistable(&self, folder: &str) {
+            self.unlistable.borrow_mut().push(PathBuf::from(folder));
+        }
+    }
+
+    impl FileProbe for FakeDisk {
+        fn stat(&self, path: &Path) -> Option<FileStat> {
+            self.files.borrow().get(path).copied()
+        }
+
+        fn list(&self, folder: &Path) -> std::result::Result<Vec<PathBuf>, String> {
+            if self.unlistable.borrow().iter().any(|f| f == folder) {
+                return Err("the folder is not available".to_owned());
+            }
+            Ok(self
+                .files
+                .borrow()
+                .keys()
+                .filter(|path| path.parent() == Some(folder))
+                .cloned()
+                .collect())
+        }
+    }
+
+    /// A clock the test moves forward, in milliseconds.
+    #[derive(Clone)]
+    struct StepClock(Rc<Cell<i64>>);
+
+    impl Clock for StepClock {
+        fn now(&self) -> i64 {
+            self.0.get().div_euclid(1000)
+        }
+
+        fn utc_offset(&self) -> i32 {
+            CAIRO
+        }
+
+        fn now_millis(&self) -> i64 {
+            self.0.get()
+        }
+    }
+
+    /// An engine over a fake disk and a fake clock.
+    struct Live {
+        engine: Engine<FakeOcr>,
+        disk: FakeDisk,
+        clock: StepClock,
+    }
+
+    impl Live {
+        fn new(ocr: FakeOcr) -> Self {
+            let disk = FakeDisk::default();
+            let clock = StepClock(Rc::new(Cell::new(NOW * 1000)));
+            let engine = Engine::open_in_memory(ocr, clock.clone())
+                .unwrap()
+                .with_probe(disk.clone());
+            Self {
+                engine,
+                disk,
+                clock,
+            }
+        }
+
+        fn advance(&self, millis: i64) {
+            self.clock.0.set(self.clock.0.get() + millis);
+        }
+
+        /// Moves time forward `millis`, then does what's due.
+        fn step(&self, millis: i64) -> Vec<Outcome> {
+            self.advance(millis);
+            self.engine.process_due().unwrap()
+        }
+
+        /// Lets `millis` of time pass in 250 ms ticks, like the real loop.
+        /// Returns each outcome with the time it came, since the start.
+        fn run_for(&self, millis: i64) -> Vec<(i64, Outcome)> {
+            let mut outcomes = Vec::new();
+            let mut elapsed = 0;
+            for outcome in self.engine.process_due().unwrap() {
+                outcomes.push((elapsed, outcome));
+            }
+            while elapsed < millis {
+                elapsed += 250;
+                for outcome in self.step(250) {
+                    outcomes.push((elapsed, outcome));
+                }
+            }
+            outcomes
+        }
+
+        fn ocr_calls(&self) -> usize {
+            self.engine.recognizer.calls.get()
+        }
+    }
+
+    fn only(outcomes: Vec<(i64, Outcome)>) -> Vec<Outcome> {
+        outcomes.into_iter().map(|(_, outcome)| outcome).collect()
+    }
+
+    fn indexed(path: &str) -> Outcome {
+        Outcome::Indexed(PathBuf::from(path))
+    }
+
+    fn removed(path: &str) -> Outcome {
+        Outcome::Removed(PathBuf::from(path))
+    }
+
+    #[test]
+    fn a_file_that_appears_gets_indexed_within_a_second() {
+        let live =
+            Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "Electricity invoice"));
+        live.disk.put(BILL, 4000, T0);
+
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        let outcomes = live.run_for(5000);
+
+        assert_eq!(outcomes.len(), 1, "{outcomes:?}");
+        assert_eq!(outcomes[0].1, indexed(BILL));
+        assert!(outcomes[0].0 <= 1000, "took {} ms", outcomes[0].0);
+        let hits = live.engine.search("invoice").unwrap();
+        assert_eq!(paths(&hits), vec![BILL]);
+        assert_eq!(hits[0].captured_at, T0, "captured_at is the modified time");
+    }
+
+    #[test]
+    fn repeated_events_for_one_file_index_it_once() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 4000, T0);
+
+        for _ in 0..3 {
+            live.engine.file_changed(Path::new(BILL)).unwrap();
+        }
+        live.run_for(5000);
+
+        assert_eq!(live.ocr_calls(), 1);
+    }
+
+    #[test]
+    fn a_file_still_growing_waits_until_its_size_settles() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 1000, T0);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        assert!(live.engine.process_due().unwrap().is_empty());
+
+        live.disk.put(BILL, 2000, T0);
+        assert!(live.step(250).is_empty(), "still growing");
+        live.disk.put(BILL, 3000, T0);
+        assert!(live.step(250).is_empty(), "still growing");
+        assert_eq!(live.ocr_calls(), 0, "never read while the size changes");
+
+        assert_eq!(live.run_for(5000).len(), 1);
+        assert_eq!(live.ocr_calls(), 1);
+    }
+
+    #[test]
+    fn a_slow_write_is_read_soon_after_it_stops_growing() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 1000, T0);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        live.engine.process_due().unwrap();
+
+        // Two seconds of growing: a look every 250 ms sees a new size.
+        for i in 1..=8 {
+            live.disk.put(BILL, 1000 + i * 500, T0);
+            assert!(live.step(250).is_empty(), "still growing at step {i}");
+        }
+        assert_eq!(live.ocr_calls(), 0);
+
+        // The writer closes the file. It must not wait out a long backoff.
+        let outcomes = live.run_for(2000);
+        assert_eq!(outcomes.len(), 1, "{outcomes:?}");
+        assert_eq!(outcomes[0].1, indexed(BILL));
+        assert!(
+            outcomes[0].0 <= 500,
+            "took {} ms after it stopped",
+            outcomes[0].0
+        );
+    }
+
+    #[test]
+    fn a_file_that_never_stops_changing_fails_only_after_a_long_while() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 1000, T0);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+
+        let mut failed_after = None;
+        for i in 1..=400_i64 {
+            live.disk.put(BILL, 1000 + i as u64, T0);
+            let outcomes = live.step(250);
+            if let [Outcome::Failed { path, .. }] = outcomes.as_slice() {
+                assert_eq!(path, Path::new(BILL));
+                failed_after = Some(i * 250);
+                break;
+            }
+            assert!(outcomes.is_empty(), "{outcomes:?}");
+        }
+
+        let failed_after = failed_after.expect("never marked failed");
+        assert!(failed_after >= 60_000, "gave up after {failed_after} ms");
+        assert!(failed_after <= 62_000, "gave up after {failed_after} ms");
+        assert_eq!(live.ocr_calls(), 0, "never read while changing");
+        assert!(live.engine.search("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_yet_is_retried_then_indexed() {
+        let ocr = FakeOcr::new(&["en-US"])
+            .reads(BILL, "en-US", 0, "invoice")
+            .fails_times(BILL, 2);
+        let live = Live::new(ocr);
+        live.disk.put(BILL, 4000, T0);
+
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        let outcomes = only(live.run_for(30_000));
+
+        assert_eq!(outcomes, vec![indexed(BILL)]);
+        assert_eq!(live.ocr_calls(), 3);
+        assert_eq!(paths(&live.engine.search("invoice").unwrap()), vec![BILL]);
+    }
+
+    #[test]
+    fn a_file_that_keeps_failing_is_marked_failed_and_retried_on_reconcile() {
+        let ocr = FakeOcr::new(&["en-US"])
+            .reads(BILL, "en-US", 0, "invoice")
+            .fails_times(BILL, 6);
+        let live = Live::new(ocr);
+        live.disk.put(BILL, 4000, T0);
+
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        let outcomes = only(live.run_for(60_000));
+
+        assert!(
+            matches!(outcomes.as_slice(), [Outcome::Failed { path, .. }] if path == Path::new(BILL)),
+            "{outcomes:?}"
+        );
+        assert_eq!(live.ocr_calls(), 6, "gives up after six attempts");
+        assert!(live.engine.search("invoice").unwrap().is_empty());
+        assert!(live.engine.search("").unwrap().is_empty(), "not listed");
+
+        // No more attempts on their own...
+        assert!(live.run_for(60_000).is_empty());
+        assert_eq!(live.ocr_calls(), 6);
+        // ...but the next start tries again.
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+        assert_eq!(only(live.run_for(5000)), vec![indexed(BILL)]);
+        assert_eq!(paths(&live.engine.search("invoice").unwrap()), vec![BILL]);
+    }
+
+    #[test]
+    fn a_deleted_file_disappears_from_search() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 4000, T0);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        live.run_for(5000);
+        assert_eq!(live.engine.search("invoice").unwrap().len(), 1);
+
+        live.disk.delete(BILL);
+        live.engine.file_removed(Path::new(BILL)).unwrap();
+
+        assert_eq!(only(live.run_for(1000)), vec![removed(BILL)]);
+        assert!(live.engine.search("invoice").unwrap().is_empty());
+        assert_eq!(live.engine.text(Path::new(BILL)).unwrap(), None);
+    }
+
+    #[test]
+    fn a_change_event_for_a_file_that_is_gone_removes_it() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 4000, T0);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        live.run_for(5000);
+
+        live.disk.delete(BILL);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+
+        assert_eq!(only(live.run_for(1000)), vec![removed(BILL)]);
+    }
+
+    #[test]
+    fn a_removal_event_for_a_file_that_still_exists_changes_nothing() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 4000, T0);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        live.run_for(5000);
+
+        live.engine.file_removed(Path::new(BILL)).unwrap();
+
+        assert!(live.run_for(5000).is_empty());
+        assert_eq!(live.engine.search("invoice").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_file_deleted_before_it_was_read_is_never_indexed() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 4000, T0);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+
+        live.disk.delete(BILL);
+        live.engine.file_removed(Path::new(BILL)).unwrap();
+
+        assert!(live.run_for(5000).is_empty());
+        assert_eq!(live.ocr_calls(), 0);
+    }
+
+    #[test]
+    fn reconcile_catches_files_added_changed_and_removed_while_off() {
+        let ocr = FakeOcr::new(&["en-US"])
+            .reads(r"C:\Shots\a.png", "en-US", 0, "alpha")
+            .reads(r"C:\Shots\b.png", "en-US", 0, "bravo")
+            .reads(r"C:\Shots\d.png", "en-US", 0, "delta")
+            .reads(r"C:\Shots\e.png", "en-US", 0, "echo");
+        let live = Live::new(ocr);
+        for name in ["a", "d", "e"] {
+            let path = format!(r"C:\Shots\{name}.png");
+            live.disk.put(&path, 100, T0);
+            live.engine.file_changed(Path::new(&path)).unwrap();
+        }
+        live.run_for(5000);
+        assert_eq!(live.ocr_calls(), 3);
+
+        // While Lakta was off: a was deleted, b appeared, d was edited.
+        live.disk.delete(r"C:\Shots\a.png");
+        live.disk.put(r"C:\Shots\b.png", 100, T0 + 60);
+        live.disk.put(r"C:\Shots\d.png", 100, T0 + 120);
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+        let mut outcomes = only(live.run_for(5000));
+        outcomes.sort_by_key(|outcome| format!("{outcome:?}"));
+
+        assert_eq!(
+            outcomes,
+            vec![
+                indexed(r"C:\Shots\b.png"),
+                indexed(r"C:\Shots\d.png"),
+                removed(r"C:\Shots\a.png"),
+            ]
+        );
+        assert_eq!(live.ocr_calls(), 5, "the untouched file is not read again");
+        assert!(live.engine.search("alpha").unwrap().is_empty());
+        assert_eq!(live.engine.search("bravo").unwrap().len(), 1);
+        assert_eq!(live.engine.search("echo").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn reconcile_only_touches_the_folders_it_is_given() {
+        let other = r"C:\Other\z.png";
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(other, "en-US", 0, "zulu"));
+        live.disk.put(other, 100, T0);
+        live.engine.file_changed(Path::new(other)).unwrap();
+        live.run_for(5000);
+
+        live.disk.delete(other);
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+
+        assert!(live.run_for(5000).is_empty());
+        assert_eq!(live.engine.search("zulu").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_listed_keeps_its_records() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 4000, T0);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        live.run_for(5000);
+
+        // An unplugged drive looks like an empty folder, not a deletion.
+        live.disk.delete(BILL);
+        live.disk.make_unlistable(SHOTS);
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+
+        assert!(live.run_for(5000).is_empty());
+        assert_eq!(live.engine.search("invoice").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn non_image_files_are_ignored() {
+        let live = Live::new(FakeOcr::new(&["en-US"]));
+        live.disk.put(r"C:\Shots\notes.txt", 100, T0);
+        live.disk.put(r"C:\Shots\clip.mp4", 100, T0);
+
+        live.engine
+            .file_changed(Path::new(r"C:\Shots\notes.txt"))
+            .unwrap();
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+
+        assert!(live.run_for(5000).is_empty());
+        assert_eq!(live.ocr_calls(), 0);
+        assert!(live.engine.search("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_attribute_only_change_triggers_no_ocr() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 4000, T0);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        live.run_for(5000);
+        assert_eq!(live.ocr_calls(), 1);
+
+        // OneDrive pins the file: same bytes, same times, new attributes.
+        live.disk.set_attributes(BILL, ATTR_ARCHIVE | ATTR_PINNED);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+
+        assert!(live.run_for(5000).is_empty());
+        assert_eq!(live.ocr_calls(), 1);
+    }
+
+    #[test]
+    fn a_changed_file_is_read_again() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 4000, T0);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        live.run_for(5000);
+
+        live.disk.put(BILL, 5000, T0 + 30);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+
+        assert_eq!(only(live.run_for(5000)), vec![indexed(BILL)]);
+        assert_eq!(live.ocr_calls(), 2);
+        assert_eq!(live.engine.search("invoice").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cloud_only_files_are_never_read() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 4000, T0);
+        live.disk.set_attributes(BILL, ATTR_RECALL_ON_DATA_ACCESS);
+
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+
+        assert!(live.run_for(5000).is_empty());
+        assert_eq!(live.ocr_calls(), 0);
+    }
+
+    #[test]
+    fn a_file_that_turns_cloud_only_while_waiting_is_not_read() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 4000, T0);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+
+        live.disk.set_attributes(BILL, ATTR_RECALL_ON_DATA_ACCESS);
+
+        assert!(live.run_for(5000).is_empty());
+        assert_eq!(live.ocr_calls(), 0);
+    }
+
+    #[test]
+    fn a_file_indexed_by_index_file_is_up_to_date_for_reconcile() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 4000, T0);
+        live.engine.index_file(Path::new(BILL), T0).unwrap();
+
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+
+        assert!(live.run_for(5000).is_empty());
+        assert_eq!(live.ocr_calls(), 1);
+    }
+
+    #[test]
+    fn new_screenshots_go_ahead_of_the_startup_backlog() {
+        let live = Live::new(FakeOcr::new(&["en-US"]));
+        for i in 0..5 {
+            live.disk.put(&format!(r"C:\Shots\old{i}.png"), 100, T0);
+        }
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+        live.disk.put(r"C:\Shots\fresh.png", 100, T0 + 10);
+        live.engine
+            .file_changed(Path::new(r"C:\Shots\fresh.png"))
+            .unwrap();
+
+        let outcomes = only(live.run_for(10_000));
+
+        assert_eq!(outcomes.len(), 6);
+        assert_eq!(outcomes[0], indexed(r"C:\Shots\fresh.png"));
     }
 
     #[test]

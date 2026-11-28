@@ -53,6 +53,12 @@ impl lakta_core::engine::Clock for WindowsClock {
             .map_or(0, |since| since.as_secs() as i64)
     }
 
+    fn now_millis(&self) -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as i64)
+    }
+
     fn utc_offset(&self) -> i32 {
         use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 

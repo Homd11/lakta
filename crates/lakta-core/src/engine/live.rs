@@ -1,0 +1,402 @@
+//! Live indexing: reacting to files that appear, change or disappear, and
+//! catching up on what happened while Lakta was off.
+//!
+//! The engine never touches the file system itself. It asks a `FileProbe`,
+//! and it never sleeps: work that has to wait (a file still being written)
+//! is queued with a due time, and `process_due` does whatever the `Clock` says
+//! is due.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use rusqlite::{OptionalExtension, params};
+
+use super::{Engine, EngineError, Result, TextRecognizer};
+use crate::files::{is_cloud_only, is_indexable_image};
+
+/// How long to wait between two looks at a new file. A screenshot is a
+/// few hundred KB and lands in well under this, so one wait is normally all
+/// it costs; it keeps a new file well inside the 3-second target (this wait,
+/// the OCR itself, and the caller's polling tick).
+const STABLE_INTERVAL_MS: i64 = 250;
+
+/// How long a file may keep changing before Lakta gives up on it. A file that
+/// is still being written is looked at every `STABLE_INTERVAL_MS` (so it's
+/// read right after the writer stops, without using up retries); this only
+/// bounds files that never settle, such as a log renamed to `.png`.
+const MAX_CHANGING_MS: i64 = 60_000;
+
+/// How long to wait after a failed read (a file Windows can't decode yet),
+/// indexed by how many reads have failed so far minus one. Doubling covers
+/// a slow disk without hammering it.
+/// One failure past the last step and the file is marked `failed` (six
+/// attempts, roughly 8 seconds); the next startup tries it again.
+const RETRY_BACKOFF_MS: [i64; 5] = [250, 500, 1000, 2000, 4000];
+
+/// What the file system says about one file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStat {
+    /// Size in bytes.
+    pub size: u64,
+    /// Last-modified time, in Unix seconds.
+    pub modified: i64,
+    /// Windows attribute bits (`FILE_ATTRIBUTE_*`).
+    pub attributes: u32,
+}
+
+/// The file-system port. Implementations must never open or read a file:
+/// reading a cloud-only file would download it.
+pub trait FileProbe {
+    /// The file's size, times and attributes; `None` if it doesn't exist.
+    fn stat(&self, path: &Path) -> Option<FileStat>;
+    /// The files directly inside `folder` (not its subfolders), or why the
+    /// folder couldn't be listed.
+    fn list(&self, folder: &Path) -> std::result::Result<Vec<PathBuf>, String>;
+}
+
+/// What `process_due` did to a file, so callers can report it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// The file was read and is now searchable.
+    Indexed(PathBuf),
+    /// The file is gone and its record was removed.
+    Removed(PathBuf),
+    /// The file couldn't be read after every retry; the next `reconcile`
+    /// tries again.
+    Failed { path: PathBuf, message: String },
+}
+
+/// Pending work, keyed by lower-cased path (Windows paths ignore case).
+pub(super) type Queue = BTreeMap<String, Task>;
+
+pub(super) struct Task {
+    path: PathBuf,
+    action: Action,
+    /// When it's due, in Unix milliseconds.
+    due: i64,
+    /// Startup catch-up work waits behind live events.
+    backlog: bool,
+    /// Size and modified time at the last look; the file is ready when two
+    /// looks agree.
+    seen: Option<(u64, i64)>,
+    /// When it was first queued, in Unix milliseconds.
+    started: i64,
+    failures: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Index,
+    Remove,
+}
+
+/// The probe of an engine nobody gave one: no files anywhere.
+pub(super) struct NoFiles;
+
+impl FileProbe for NoFiles {
+    fn stat(&self, _path: &Path) -> Option<FileStat> {
+        None
+    }
+
+    fn list(&self, _folder: &Path) -> std::result::Result<Vec<PathBuf>, String> {
+        Err("no file system attached".to_owned())
+    }
+}
+
+fn key(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
+/// A folder path compared the way Windows does: no case, no trailing slash.
+fn folder_key(path: &Path) -> String {
+    key(path).trim_end_matches(['\\', '/']).to_owned()
+}
+
+impl<R: TextRecognizer> Engine<R> {
+    /// A file appeared or changed (or the OS said something happened to it).
+    ///
+    /// Cheap: it only queues the file. Nothing is read until `process_due`.
+    /// A file whose size and modified time match what was indexed is
+    /// ignored, which is what makes attribute-only events (OneDrive pinning
+    /// and syncing) free.
+    pub fn file_changed(&self, path: &Path) -> Result<()> {
+        self.queue_change(path, false)
+    }
+
+    /// A file was deleted or renamed away.
+    ///
+    /// If it turns out to still exist, this is treated as a change instead.
+    pub fn file_removed(&self, path: &Path) -> Result<()> {
+        if !is_indexable_image(path) {
+            return Ok(());
+        }
+        match self.probe.stat(path) {
+            Some(_) => self.queue_change(path, false),
+            None => self.queue_removal(path),
+        }
+    }
+
+    /// Startup catch-up for `folders` (each watched non-recursively).
+    ///
+    /// Queues files that are new, changed since they were indexed, or
+    /// failed last time, and removal of stored files that no longer exist.
+    /// A folder that can't be listed (an unplugged drive) is left alone
+    /// rather than treated as empty. This work waits behind live events.
+    pub fn reconcile(&self, folders: &[PathBuf]) -> Result<()> {
+        for folder in folders {
+            let Ok(files) = self.probe.list(folder) else {
+                continue;
+            };
+            for path in files {
+                self.queue_change(&path, true)?;
+            }
+            let wanted = folder_key(folder);
+            for path in self.stored_paths()? {
+                let inside = path
+                    .parent()
+                    .is_some_and(|parent| folder_key(parent) == wanted);
+                if inside && self.probe.stat(&path).is_none() {
+                    self.queue_removal(&path)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Does the work whose time has come, as the `Clock` tells it.
+    ///
+    /// Live files come before the startup backlog, and at most one file is
+    /// read per call, so the caller can feed in new events between files.
+    /// Returns what happened, for reporting.
+    pub fn process_due(&self) -> Result<Vec<Outcome>> {
+        let now = self.clock.now_millis();
+        let mut due: Vec<(bool, i64, String)> = self
+            .queue
+            .borrow()
+            .iter()
+            .filter(|(_, task)| task.due <= now)
+            .map(|(key, task)| (task.backlog, task.due, key.clone()))
+            .collect();
+        due.sort();
+
+        let mut outcomes = Vec::new();
+        for (_, _, key) in due {
+            let Some(task) = self.queue.borrow_mut().remove(&key) else {
+                continue;
+            };
+            let read_a_file = match task.action {
+                Action::Remove => {
+                    if self.remove_record(&task.path)? {
+                        outcomes.push(Outcome::Removed(task.path));
+                    }
+                    false
+                }
+                Action::Index => self.index_step(task, now, &mut outcomes)?,
+            };
+            if read_a_file {
+                break;
+            }
+        }
+        Ok(outcomes)
+    }
+
+    fn queue_change(&self, path: &Path, backlog: bool) -> Result<()> {
+        if !is_indexable_image(path) {
+            return Ok(());
+        }
+        let Some(stat) = self.probe.stat(path) else {
+            return self.queue_removal(path);
+        };
+        // Never read a cloud-only file: that would download it.
+        if is_cloud_only(stat.attributes) || self.is_up_to_date(path, &stat)? {
+            return Ok(());
+        }
+        let now = self.clock.now_millis();
+        let mut queue = self.queue.borrow_mut();
+        match queue.get_mut(&key(path)) {
+            // Already waiting: keep its history of looks and retries.
+            Some(task) if task.action == Action::Index => task.backlog &= backlog,
+            _ => {
+                queue.insert(
+                    key(path),
+                    Task {
+                        path: path.to_owned(),
+                        action: Action::Index,
+                        due: now,
+                        backlog,
+                        seen: None,
+                        started: now,
+                        failures: 0,
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn queue_removal(&self, path: &Path) -> Result<()> {
+        if self.stored_status(path)?.is_none() {
+            // Nothing indexed: just forget any file waiting to be read.
+            self.queue.borrow_mut().remove(&key(path));
+            return Ok(());
+        }
+        let task = Task {
+            path: path.to_owned(),
+            action: Action::Remove,
+            due: self.clock.now_millis(),
+            backlog: false,
+            seen: None,
+            started: self.clock.now_millis(),
+            failures: 0,
+        };
+        self.queue.borrow_mut().insert(key(path), task);
+        Ok(())
+    }
+
+    /// Takes one step with a file waiting to be indexed. Returns whether it
+    /// read the file (the expensive part).
+    fn index_step(&self, mut task: Task, now: i64, outcomes: &mut Vec<Outcome>) -> Result<bool> {
+        let Some(stat) = self.probe.stat(&task.path) else {
+            // Deleted before we got to it.
+            if self.remove_record(&task.path)? {
+                outcomes.push(Outcome::Removed(task.path));
+            }
+            return Ok(false);
+        };
+        if is_cloud_only(stat.attributes) || self.is_up_to_date(&task.path, &stat)? {
+            return Ok(false);
+        }
+
+        let looks = (stat.size, stat.modified);
+        if task.seen != Some(looks) {
+            // First look, or the file changed since the last one: it may
+            // still be being written, so look again later.
+            if task.seen.is_some() && now - task.started >= MAX_CHANGING_MS {
+                self.mark_failed(&task.path, &stat)?;
+                outcomes.push(Outcome::Failed {
+                    path: task.path,
+                    message: "the file kept changing".to_owned(),
+                });
+                return Ok(false);
+            }
+
+            task.seen = Some(looks);
+            self.requeue(task, now + STABLE_INTERVAL_MS);
+            return Ok(false);
+        }
+
+        match self.read_and_store(&task.path, stat.size, stat.modified, stat.modified) {
+            Ok(()) => outcomes.push(Outcome::Indexed(task.path)),
+            Err(EngineError::Recognize { message, .. }) => {
+                if let Retry::Later(delay) = self.fail(&mut task, &message, &stat, outcomes)? {
+                    self.requeue(task, now + delay);
+                }
+            }
+            Err(other) => return Err(other),
+        }
+        Ok(true)
+    }
+
+    /// Counts a failed attempt: retry later, or give up and mark the file
+    /// `failed` so the next `reconcile` tries again.
+    fn fail(
+        &self,
+        task: &mut Task,
+        message: &str,
+        stat: &FileStat,
+        outcomes: &mut Vec<Outcome>,
+    ) -> Result<Retry> {
+        task.failures += 1;
+        if let Some(delay) = RETRY_BACKOFF_MS.get(task.failures - 1) {
+            return Ok(Retry::Later(*delay));
+        }
+        self.mark_failed(&task.path, stat)?;
+        outcomes.push(Outcome::Failed {
+            path: task.path.clone(),
+            message: message.to_owned(),
+        });
+        Ok(Retry::GaveUp)
+    }
+
+    fn requeue(&self, mut task: Task, due: i64) {
+        task.due = due;
+        self.queue.borrow_mut().insert(key(&task.path), task);
+    }
+
+    /// Whether the stored record already describes the file as it is now.
+    fn is_up_to_date(&self, path: &Path, stat: &FileStat) -> Result<bool> {
+        let stored: Option<(i64, i64, String)> = self
+            .db
+            .query_row(
+                "SELECT size, modified, status FROM screenshot WHERE path = ?1",
+                [path.to_string_lossy()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        Ok(stored.is_some_and(|(size, modified, status)| {
+            status == "indexed" && size == stat.size as i64 && modified == stat.modified
+        }))
+    }
+
+    fn stored_status(&self, path: &Path) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT status FROM screenshot WHERE path = ?1",
+                [path.to_string_lossy()],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    fn stored_paths(&self) -> Result<Vec<PathBuf>> {
+        let mut statement = self.db.prepare("SELECT path FROM screenshot")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let mut paths = Vec::new();
+        for row in rows {
+            paths.push(PathBuf::from(row?));
+        }
+        Ok(paths)
+    }
+
+    /// Keeps a record of a file that couldn't be read, with nothing
+    /// searchable, so the next `reconcile` knows to try it again.
+    fn mark_failed(&self, path: &Path, stat: &FileStat) -> Result<()> {
+        let id: i64 = self.db.query_row(
+            "INSERT INTO screenshot
+                     (path, text, words, width, height, captured_at, size, modified, status)
+                 VALUES (?1, '', '[]', 0, 0, ?2, ?3, ?2, 'failed')
+             ON CONFLICT (path) DO UPDATE SET
+                 text = '', words = '[]', width = 0, height = 0, captured_at = ?2,
+                 size = ?3, modified = ?2, status = 'failed'
+             RETURNING id",
+            params![path.to_string_lossy(), stat.modified, stat.size as i64],
+            |row| row.get(0),
+        )?;
+        self.delete_search_rows(id)
+    }
+
+    /// Deletes the record of `path`; false if there was none.
+    fn remove_record(&self, path: &Path) -> Result<bool> {
+        let id: Option<i64> = self
+            .db
+            .query_row(
+                "SELECT id FROM screenshot WHERE path = ?1",
+                [path.to_string_lossy()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(id) = id else {
+            return Ok(false);
+        };
+        self.delete_search_rows(id)?;
+        self.db
+            .execute("DELETE FROM screenshot WHERE id = ?1", [id])?;
+        Ok(true)
+    }
+}
+
+enum Retry {
+    Later(i64),
+    GaveUp,
+}
