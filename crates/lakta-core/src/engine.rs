@@ -170,6 +170,8 @@ impl<R: TextRecognizer> Engine<R> {
         let (size, modified) = self
             .probe
             .stat(path)
+            .ok()
+            .flatten()
             .map_or((0, captured_at), |stat| (stat.size, stat.modified));
         self.read_and_store(path, size, modified, captured_at)
     }
@@ -908,6 +910,8 @@ mod tests {
     struct FakeDisk {
         files: Rc<RefCell<BTreeMap<PathBuf, FileStat>>>,
         unlistable: Rc<RefCell<Vec<PathBuf>>>,
+        /// Files whose `stat` fails with an error other than "missing".
+        unreadable: Rc<RefCell<Vec<PathBuf>>>,
     }
 
     impl FakeDisk {
@@ -930,14 +934,21 @@ mod tests {
             self.files.borrow_mut().remove(Path::new(path));
         }
 
+        fn make_unreadable(&self, path: &str) {
+            self.unreadable.borrow_mut().push(PathBuf::from(path));
+        }
+
         fn make_unlistable(&self, folder: &str) {
             self.unlistable.borrow_mut().push(PathBuf::from(folder));
         }
     }
 
     impl FileProbe for FakeDisk {
-        fn stat(&self, path: &Path) -> Option<FileStat> {
-            self.files.borrow().get(path).copied()
+        fn stat(&self, path: &Path) -> std::result::Result<Option<FileStat>, String> {
+            if self.unreadable.borrow().iter().any(|p| p == path) {
+                return Err("access denied".to_owned());
+            }
+            Ok(self.files.borrow().get(path).copied())
         }
 
         fn list(&self, folder: &Path) -> std::result::Result<Vec<PathBuf>, String> {
@@ -1082,6 +1093,71 @@ mod tests {
 
         assert_eq!(live.run_for(5000).len(), 1);
         assert_eq!(live.ocr_calls(), 1);
+    }
+
+    #[test]
+    fn a_probe_error_is_not_taken_for_a_deletion() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 4000, T0);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        live.run_for(5000);
+
+        // The file exists, but Windows won't say (a long path, a sharing
+        // violation, a flaky network drive): that's not "deleted".
+        live.disk.make_unreadable(BILL);
+        live.engine.file_removed(Path::new(BILL)).unwrap();
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+
+        assert!(live.run_for(5000).is_empty());
+        assert_eq!(live.engine.search("invoice").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_file_that_comes_back_before_its_removal_runs_stays_indexed() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 4000, T0);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        live.run_for(5000);
+
+        // Deleted and recreated (an editor's save) within one drain.
+        live.disk.delete(BILL);
+        live.engine.file_removed(Path::new(BILL)).unwrap();
+        live.disk.put(BILL, 4000, T0);
+
+        assert!(live.run_for(5000).is_empty(), "removal must re-check");
+        assert_eq!(live.engine.search("invoice").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_change_event_cancels_a_pending_removal() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 4000, T0);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        live.run_for(5000);
+
+        live.disk.delete(BILL);
+        live.engine.file_removed(Path::new(BILL)).unwrap();
+        live.disk.put(BILL, 4000, T0);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+
+        assert!(live.run_for(5000).is_empty());
+        assert_eq!(live.engine.search("invoice").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_long_backlog_wait_does_not_count_toward_giving_up() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 1000, T0);
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+
+        // The startup backlog took over a minute to get to this file.
+        live.advance(90_000);
+        assert!(live.engine.process_due().unwrap().is_empty(), "first look");
+        live.disk.put(BILL, 2000, T0 + 1);
+        assert!(live.step(250).is_empty(), "changed once: not a failure");
+
+        assert_eq!(only(live.run_for(2000)), vec![indexed(BILL)]);
     }
 
     #[test]

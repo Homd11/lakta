@@ -47,8 +47,9 @@ pub struct FileStat {
 /// The file-system port. Implementations must never open or read a file:
 /// reading a cloud-only file would download it.
 pub trait FileProbe {
-    /// The file's size, times and attributes; `None` if it doesn't exist.
-    fn stat(&self, path: &Path) -> Option<FileStat>;
+    /// The file's size, times and attributes. `Ok(None)` means it doesn't exist;
+    /// any other failure is an `Err`, which is *not* evidence of deletion.
+    fn stat(&self, path: &Path) -> std::result::Result<Option<FileStat>, String>;
     /// The files directly inside `folder` (not its subfolders), or why the
     /// folder couldn't be listed.
     fn list(&self, folder: &Path) -> std::result::Result<Vec<PathBuf>, String>;
@@ -94,8 +95,8 @@ enum Action {
 pub(super) struct NoFiles;
 
 impl FileProbe for NoFiles {
-    fn stat(&self, _path: &Path) -> Option<FileStat> {
-        None
+    fn stat(&self, _path: &Path) -> std::result::Result<Option<FileStat>, String> {
+        Ok(None)
     }
 
     fn list(&self, _folder: &Path) -> std::result::Result<Vec<PathBuf>, String> {
@@ -131,8 +132,9 @@ impl<R: TextRecognizer> Engine<R> {
             return Ok(());
         }
         match self.probe.stat(path) {
-            Some(_) => self.queue_change(path, false),
-            None => self.queue_removal(path),
+            Ok(Some(_)) => self.queue_change(path, false),
+            Ok(None) => self.queue_removal(path),
+            Err(_) => Ok(()),
         }
     }
 
@@ -155,7 +157,7 @@ impl<R: TextRecognizer> Engine<R> {
                 let inside = path
                     .parent()
                     .is_some_and(|parent| folder_key(parent) == wanted);
-                if inside && self.probe.stat(&path).is_none() {
+                if inside && matches!(self.probe.stat(&path), Ok(None)) {
                     self.queue_removal(&path)?;
                 }
             }
@@ -186,7 +188,9 @@ impl<R: TextRecognizer> Engine<R> {
             };
             let read_a_file = match task.action {
                 Action::Remove => {
-                    if self.remove_record(&task.path)? {
+                    // Look again: the file may have been recreated since the event.
+                    let gone = matches!(self.probe.stat(&task.path), Ok(None));
+                    if gone && self.remove_record(&task.path)? {
                         outcomes.push(Outcome::Removed(task.path));
                     }
                     false
@@ -204,9 +208,14 @@ impl<R: TextRecognizer> Engine<R> {
         if !is_indexable_image(path) {
             return Ok(());
         }
-        let Some(stat) = self.probe.stat(path) else {
-            return self.queue_removal(path);
+        let stat = match self.probe.stat(path) {
+            Ok(Some(stat)) => stat,
+            Ok(None) => return self.queue_removal(path),
+            // Can't tell (not "missing"): don't touch the record.
+            Err(_) => return Ok(()),
         };
+        // The file is there, so a removal queued earlier is stale.
+        self.cancel_removal(path);
         // Never read a cloud-only file: that would download it.
         if is_cloud_only(stat.attributes) || self.is_up_to_date(path, &stat)? {
             return Ok(());
@@ -256,12 +265,17 @@ impl<R: TextRecognizer> Engine<R> {
     /// Takes one step with a file waiting to be indexed. Returns whether it
     /// read the file (the expensive part).
     fn index_step(&self, mut task: Task, now: i64, outcomes: &mut Vec<Outcome>) -> Result<bool> {
-        let Some(stat) = self.probe.stat(&task.path) else {
-            // Deleted before we got to it.
-            if self.remove_record(&task.path)? {
-                outcomes.push(Outcome::Removed(task.path));
+        let stat = match self.probe.stat(&task.path) {
+            Ok(Some(stat)) => stat,
+            Ok(None) => {
+                // Deleted before we got to it.
+                if self.remove_record(&task.path)? {
+                    outcomes.push(Outcome::Removed(task.path));
+                }
+                return Ok(false);
             }
-            return Ok(false);
+            // Can't tell: leave the file alone; the next reconcile looks again.
+            Err(_) => return Ok(false),
         };
         if is_cloud_only(stat.attributes) || self.is_up_to_date(&task.path, &stat)? {
             return Ok(false);
@@ -271,7 +285,11 @@ impl<R: TextRecognizer> Engine<R> {
         if task.seen != Some(looks) {
             // First look, or the file changed since the last one: it may
             // still be being written, so look again later.
-            if task.seen.is_some() && now - task.started >= MAX_CHANGING_MS {
+            if task.seen.is_none() {
+                // The clock for "keeps changing" starts at the first look, not
+                // when the file was queued behind a long backlog.
+                task.started = now;
+            } else if now - task.started >= MAX_CHANGING_MS {
                 self.mark_failed(&task.path, &stat)?;
                 outcomes.push(Outcome::Failed {
                     path: task.path,
@@ -399,4 +417,18 @@ impl<R: TextRecognizer> Engine<R> {
 enum Retry {
     Later(i64),
     GaveUp,
+}
+
+impl<R: TextRecognizer> Engine<R> {
+    /// Forgets a queued removal of `path` (it came back), keeping any
+    /// queued read.
+    fn cancel_removal(&self, path: &Path) {
+        let mut queue = self.queue.borrow_mut();
+        if queue
+            .get(&key(path))
+            .is_some_and(|task| task.action == Action::Remove)
+        {
+            queue.remove(&key(path));
+        }
+    }
 }

@@ -26,18 +26,26 @@ pub fn attributes(path: &Path) -> Result<u32> {
 pub struct WindowsFiles;
 
 impl lakta_core::engine::FileProbe for WindowsFiles {
-    fn stat(&self, path: &Path) -> Option<lakta_core::engine::FileStat> {
-        let metadata = std::fs::metadata(path).ok()?;
+    fn stat(
+        &self,
+        path: &Path,
+    ) -> std::result::Result<Option<lakta_core::engine::FileStat>, String> {
+        let metadata = match std::fs::metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
         let modified = metadata
             .modified()
             .ok()
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(0, |since| since.as_secs() as i64);
-        Some(lakta_core::engine::FileStat {
+        let attributes = attributes(path).map_err(|error| error.to_string())?;
+        Ok(Some(lakta_core::engine::FileStat {
             size: metadata.len(),
             modified,
-            attributes: attributes(path).ok()?,
-        })
+            attributes,
+        }))
     }
 
     fn list(&self, folder: &Path) -> std::result::Result<Vec<std::path::PathBuf>, String> {
