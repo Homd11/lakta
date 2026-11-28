@@ -13,6 +13,6 @@
 
 **Status:** ready-for-agent
 
-- [ ] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` all pass locally.
+- [x] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` all pass locally.
 - [ ] The workflow passes on GitHub once the author pushes. That run is the author's to check.
-- [ ] No personal screenshots or OCR text are anywhere in the repo.
+- [x] No personal screenshots or OCR text are anywhere in the repo.

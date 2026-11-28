@@ -57,13 +57,29 @@ fn windows_build_is_plausible() {
     assert!(system::windows_build().unwrap() >= 10240);
 }
 
+/// True on CI, where the runner may have no interactive desktop and so may
+/// not accept global hotkeys. These tests still run on every dev PC.
+fn skip_hotkey_tests_on_ci() -> bool {
+    let on_ci = std::env::var_os("CI").is_some();
+    if on_ci {
+        eprintln!("skipped: CI runner may have no interactive desktop for global hotkeys");
+    }
+    on_ci
+}
+
 #[test]
 fn an_unused_hotkey_is_available() {
+    if skip_hotkey_tests_on_ci() {
+        return;
+    }
     assert!(hotkey::is_available(unusual(22)));
 }
 
 #[test]
 fn a_hotkey_someone_holds_is_not_available() {
+    if skip_hotkey_tests_on_ci() {
+        return;
+    }
     let _held = hotkey::register(unusual(23)).expect("first registration");
 
     assert!(!hotkey::is_available(unusual(23)));
@@ -71,6 +87,9 @@ fn a_hotkey_someone_holds_is_not_available() {
 
 #[test]
 fn releasing_a_hotkey_makes_it_available_again() {
+    if skip_hotkey_tests_on_ci() {
+        return;
+    }
     drop(hotkey::register(unusual(24)).expect("first registration"));
 
     assert!(hotkey::is_available(unusual(24)));

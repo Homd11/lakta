@@ -1,0 +1,94 @@
+# Contributing to Lakta
+
+Thanks for helping. Lakta is a Windows app in Rust that finds screenshots by
+the text inside them. Please read the privacy rule below before sending
+anything.
+
+## Set up
+
+You need Windows 11 (or Windows 10 22H2), x64, and
+[Rust](https://rustup.rs) stable 1.85 or newer. Some tests need Windows OCR
+languages (English and Arabic); they skip with a message when a language is
+missing, so a PC without them can still run the suite.
+
+```
+git clone <your fork>
+cd lakta
+cargo build
+```
+
+The workspace has three crates:
+
+- `lakta-core`: the platform-independent engine (search, normalization, OCR
+  merge, SQLite index).
+- `lakta-windows`: thin adapters over Windows APIs (OCR, folders, hotkeys).
+- `lakta-cli`: the `lakta` command-line tool.
+
+## Checks every change must pass
+
+Run these from the repo root. CI runs the same three.
+
+```
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+The global-hotkey tests in `crates/lakta-windows/tests/system.rs` register real
+hotkeys, so they skip themselves when the `CI` environment variable is set.
+They run normally on your PC. If only those fail, another test run may be
+holding the same hotkeys; run again.
+
+## How we write code
+
+- **Test first.** Write the failing test, watch it fail for the reason you
+  expect, then make it pass.
+- **One test seam.** The behavior lives in `lakta-core` behind the `Engine`
+  API (`crates/lakta-core/src/engine.rs`) and is tested with fake ports (a fake
+  OCR, a fake clock) and an in-memory database. Windows adapters stay thin and
+  are tested against the real Windows APIs. Test what a user can observe, not
+  internal tables or calls.
+- No `unwrap` or `expect` outside tests. Use `thiserror` for library errors and
+  `anyhow` only in the CLI binary.
+- Public items get doc comments. Comments explain why, not what.
+- Nothing machine-specific: no hard-coded user paths, languages or hotkeys.
+  Folders come from Windows known-folder lookups, and OCR languages come from
+  what Windows reports as installed.
+
+## Privacy rule
+
+**Never commit real screenshots or text read from them.** That includes
+fixtures, test expectations, benchmark output with recognized text, bug-report
+logs and README images. Tests make their own images: see
+`crates/lakta-windows/tests/common/mod.rs`, which renders text to pixels with
+GDI. `.gitignore` blocks `*.png`, `*.jpg`, `*.jpeg` and `*.bmp` everywhere
+except `docs/images/`, which is for README pictures that contain no personal
+data. Paths printed by `lakta doctor` include your Windows user name; remove
+it before sharing.
+
+## Adding language support
+
+Today these three places take contributions:
+
+- **Normalization rules** (how spelling variants match): `normalize` in
+  `crates/lakta-core/src/normalize.rs`. Add a test in the same file first.
+- **Date words** (words like "yesterday" in your language): the `DATE_WORDS`
+  table in `crates/lakta-core/src/query.rs`.
+- **OCR language to script**: the `language_script` function in
+  `crates/lakta-core/src/script.rs`, which maps an OCR language tag to the
+  script it reads.
+
+## Coming later
+
+These are planned and not in the code yet, so there is nothing to add today:
+
+- **UI translations**, once the app has a window: ticket 08,
+  `.scratch/lakta-v1/issues/08-tray-app-and-search-window.md`.
+- **Private-browsing markers**, the localized window titles such as "Incognito"
+  or "InPrivate" that Lakta must ignore: ticket 10,
+  `.scratch/lakta-v1/issues/10-app-clue.md`.
+
+## License
+
+By contributing you agree that your work is licensed under the project's
+licenses: MIT OR Apache-2.0 (see `LICENSE-MIT` and `LICENSE-APACHE`).

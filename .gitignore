@@ -1,5 +1,20 @@
 target/
 node_modules/
+
+# Databases: an index holds text from screenshots, so it never belongs in git.
 *.db
 *.db-wal
 *.db-shm
+
+# Agent and worktree scratch space.
+.worktrees/
+.superpowers/
+
+# Images: a real screenshot must never be committed by accident. Only
+# docs/images/ may hold pictures (README images with no personal data).
+*.png
+*.jpg
+*.jpeg
+*.bmp
+!docs/images/
+!docs/images/**
