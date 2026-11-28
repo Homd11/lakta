@@ -4,6 +4,7 @@
 //! through the `notify` crate). It reports *that something happened to a
 //! path*; the engine looks at the file to decide what that means.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
@@ -11,6 +12,7 @@ use std::time::Duration;
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
+use crate::files::file_id;
 use crate::{Error, Result};
 
 /// Something that happened to a file, or to the watching itself.
@@ -155,6 +157,9 @@ mod tests {
 pub enum FolderChange {
     /// It exists again (or for the first time) and is now watched.
     Appeared(PathBuf),
+    /// It was deleted and recreated between two checks: the OS watch was lost
+    /// with the old folder, so it has been watched afresh.
+    Recreated(PathBuf),
     /// It was deleted or moved away and is no longer watched.
     Vanished(PathBuf),
 }
@@ -168,6 +173,10 @@ pub struct WatchedFolders {
     watcher: FolderWatcher,
     watched: Vec<PathBuf>,
     missing: Vec<PathBuf>,
+    /// Each watched folder's identity when its watch started. A folder
+    /// deleted and recreated within one check interval is `is_dir` both
+    /// times, yet Windows has silently dropped the OS watch with the old one.
+    ids: HashMap<PathBuf, u128>,
 }
 
 impl WatchedFolders {
@@ -175,10 +184,15 @@ impl WatchedFolders {
     pub fn start(folders: &[PathBuf]) -> Result<Self> {
         let (watched, missing): (Vec<_>, Vec<_>) =
             folders.iter().cloned().partition(|folder| folder.is_dir());
+        let ids = watched
+            .iter()
+            .filter_map(|folder| Some((folder.clone(), file_id(folder).ok()?)))
+            .collect();
         Ok(Self {
             watcher: FolderWatcher::start(&watched)?,
             watched,
             missing,
+            ids,
         })
     }
 
@@ -208,11 +222,27 @@ impl WatchedFolders {
             // The OS watch is dead already; drop our side of it so the same
             // path can be watched afresh when the folder comes back.
             self.watcher.remove(&folder);
+            self.ids.remove(&folder);
             changes.push(FolderChange::Vanished(folder.clone()));
             self.missing.push(folder);
         }
+        for folder in self.watched.clone() {
+            let Ok(now) = file_id(&folder) else {
+                continue;
+            };
+            if self.ids.get(&folder) != Some(&now) {
+                self.watcher.remove(&folder);
+                if self.watcher.add(&folder).is_ok() {
+                    self.ids.insert(folder.clone(), now);
+                    changes.push(FolderChange::Recreated(folder));
+                }
+            }
+        }
         for folder in std::mem::take(&mut self.missing) {
             if folder.is_dir() && self.watcher.add(&folder).is_ok() {
+                if let Ok(id) = file_id(&folder) {
+                    self.ids.insert(folder.clone(), id);
+                }
                 changes.push(FolderChange::Appeared(folder.clone()));
                 self.watched.push(folder);
             } else {

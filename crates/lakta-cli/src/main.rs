@@ -511,6 +511,12 @@ fn run(folders: Vec<PathBuf>, db: Option<PathBuf>) -> Result<()> {
                         println!("Now watching {}", folder.display());
                         engine.reconcile(&[folder])?;
                     }
+                    FolderChange::Recreated(folder) => {
+                        // Replaced under the same name: the old files are
+                        // gone and the new ones weren't seen, so catch up.
+                        println!("Watching {} again: it was recreated.", folder.display());
+                        engine.reconcile(&[folder])?;
+                    }
                     FolderChange::Vanished(folder) => {
                         eprintln!("Stopped watching {}: it is gone.", folder.display());
                         // Deleted (its parent is still there), as opposed to

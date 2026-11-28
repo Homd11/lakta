@@ -5,9 +5,11 @@
 use std::path::Path;
 
 use lakta_core::engine::{FileProbe, FileStat};
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 use windows::Win32::Storage::FileSystem::{
-    GetFileAttributesExW, GetFileAttributesW, GetFileExInfoStandard, INVALID_FILE_ATTRIBUTES,
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileAttributesExW, GetFileAttributesW,
+    GetFileExInfoStandard, GetFileInformationByHandle, INVALID_FILE_ATTRIBUTES, OPEN_EXISTING,
     WIN32_FILE_ATTRIBUTE_DATA,
 };
 use windows::core::{HRESULT, HSTRING};
@@ -102,6 +104,37 @@ fn extended_length(path: &Path) -> std::path::PathBuf {
         // Relative paths can't take the prefix.
         path.to_owned()
     }
+}
+
+/// Identifies a file or folder on its volume (volume serial number plus the
+/// NTFS file reference, whose sequence part changes when an entry is
+/// reused), so a folder deleted and recreated under the same name can be
+/// told apart from the original. Opens the item for attribute queries only,
+/// with no data access.
+pub fn file_id(path: &Path) -> Result<u128> {
+    let wide = HSTRING::from(extended_length(path).as_os_str());
+    // SAFETY: `wide` is NUL-terminated; the handle is closed below, once.
+    let handle = unsafe {
+        CreateFileW(
+            &wide,
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            // Needed to open a directory.
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )?
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `handle` is valid and `info` is a writable BY_HANDLE_FILE_INFORMATION.
+    let result = unsafe { GetFileInformationByHandle(handle, &mut info) };
+    // SAFETY: `handle` came from CreateFileW above and isn't used afterwards.
+    let _ = unsafe { CloseHandle(handle) };
+    result?;
+    Ok((u128::from(info.dwVolumeSerialNumber) << 64)
+        | (u128::from(info.nFileIndexHigh) << 32)
+        | u128::from(info.nFileIndexLow))
 }
 
 #[cfg(test)]

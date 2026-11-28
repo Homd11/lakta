@@ -324,3 +324,43 @@ fn captures_folder_is_an_absolute_path() {
         path.display()
     );
 }
+
+#[test]
+fn a_folder_has_a_different_id_after_it_is_deleted_and_recreated() {
+    let root = common::temp_dir("file-id");
+    let dir = root.join("w");
+    std::fs::create_dir(&dir).unwrap();
+    let first = lakta_windows::files::file_id(&dir).unwrap();
+    assert_eq!(first, lakta_windows::files::file_id(&dir).unwrap());
+
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+
+    assert_ne!(first, lakta_windows::files::file_id(&dir).unwrap());
+}
+
+#[test]
+fn a_folder_recreated_between_two_checks_is_watched_again() {
+    let root = common::temp_dir("keep-quick");
+    let shots = root.join("w");
+    std::fs::create_dir(&shots).unwrap();
+    let mut folders = WatchedFolders::start(std::slice::from_ref(&shots)).unwrap();
+    assert!(folders.check().is_empty());
+
+    // Deleted and back within one check interval: `is_dir` never saw it gone.
+    std::fs::remove_dir_all(&shots).unwrap();
+    std::thread::sleep(Duration::from_millis(1300));
+    std::fs::create_dir(&shots).unwrap();
+
+    assert_eq!(
+        folders.check(),
+        vec![FolderChange::Recreated(shots.clone())]
+    );
+    assert!(folders.check().is_empty(), "only reported once");
+    let path = shots.join("snip.bmp");
+    std::fs::write(&path, b"x").unwrap();
+    assert!(
+        wait_for_event_in(&folders, 2, &path),
+        "events must flow after the folder was recreated"
+    );
+}
