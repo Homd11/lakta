@@ -20,6 +20,8 @@ pub enum Error {
     OcrLanguageNotInstalled(String),
     #[error("invalid image data: {0}")]
     InvalidImage(String),
+    #[error("file error: {0}")]
+    Io(#[from] std::io::Error),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

@@ -3,6 +3,7 @@
 //! - `lakta doctor` prints everything needed to debug Lakta on a PC.
 //! - `lakta bench` measures Windows OCR on a sample of screenshots and prints
 //!   aggregate numbers only (never recognized text, unless `--show-text`).
+//! - `lakta index` and `lakta search` index a folder and search it.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -12,10 +13,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use lakta_core::bench::{ImageResult, Shape, classify_shape, per_language};
+use lakta_core::engine::Engine;
 use lakta_core::files::{count_folder, is_cloud_only, is_indexable_image};
 use lakta_core::lang::default_ocr_languages;
+use lakta_core::ocr_merge::{EngineOutput, Word, merge};
 use lakta_core::sample::sample;
 use lakta_core::winver::{snipping_tool_saves_files, windows_product_name};
+use lakta_windows::ocr::WindowsRecognizer;
 use lakta_windows::{files, folders, hotkey, ocr, system};
 
 #[derive(Parser)]
@@ -54,11 +58,33 @@ enum Command {
         #[arg(long)]
         show_text: bool,
     },
+    /// Index the screenshots in a folder (one pass, newest first).
+    Index {
+        /// Folder to index. Defaults to your Screenshots folder.
+        folder: Option<PathBuf>,
+        /// Index at most this many images (newest first).
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Database file. Defaults to Lakta's data folder.
+        #[arg(long)]
+        db: Option<PathBuf>,
+    },
+    /// Search indexed screenshots.
+    Search {
+        /// Words to look for; every word must match.
+        #[arg(required = true)]
+        query: Vec<String>,
+        /// Database file. Defaults to Lakta's data folder.
+        #[arg(long)]
+        db: Option<PathBuf>,
+    },
 }
 
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Doctor => doctor(),
+        Command::Index { folder, limit, db } => index(folder, limit, db),
+        Command::Search { query, db } => search(&query.join(" "), db),
         Command::Bench {
             folder,
             sample,
@@ -168,14 +194,12 @@ struct Pass {
     image: usize,
     result: ImageResult,
     size: Option<(u32, u32)>,
-    text: Option<String>,
+    /// Raw text and words, kept only for `--show-text`.
+    text: Option<(String, Vec<Word>)>,
 }
 
 fn bench(options: BenchOptions) -> Result<()> {
-    let folder = match options.folder {
-        Some(folder) => folder,
-        None => folders::screenshots().context("finding your Screenshots folder")?,
-    };
+    let folder = chosen_folder(options.folder)?;
     let entries =
         folder_entries(&folder).with_context(|| format!("reading {}", folder.display()))?;
     let local_images: Vec<PathBuf> = entries
@@ -289,15 +313,110 @@ fn bench(options: BenchOptions) -> Result<()> {
     if options.show_text {
         println!();
         println!("Recognized text (local inspection only; don't post this):");
-        for pass in &first_run {
-            if let Some(text) = &pass.text {
-                let name = picked[pass.image]
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                println!("--- {name} [{}]", pass.result.language);
+        for (image, path) in picked.iter().enumerate() {
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let mut outputs = Vec::new();
+            for language in languages.iter() {
+                let Some((text, words)) = first_run
+                    .iter()
+                    .find(|pass| pass.image == image && &pass.result.language == language)
+                    .and_then(|pass| pass.text.clone())
+                else {
+                    continue;
+                };
+                println!("--- {name} [{language}, raw]");
                 println!("{text}");
+                outputs.push(EngineOutput {
+                    language: language.clone(),
+                    words,
+                });
             }
+            println!("--- {name} [merged: what Lakta indexes and copies]");
+            println!("{}", merge(&outputs).text());
+        }
+    }
+    Ok(())
+}
+
+/// The database to use: `--db`, or `lakta.db` in Lakta's data folder.
+fn database_path(db: Option<PathBuf>) -> Result<PathBuf> {
+    if let Some(db) = db {
+        return Ok(db);
+    }
+    let dir = folders::lakta_data_dir()?;
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    Ok(dir.join("lakta.db"))
+}
+
+fn index(folder: Option<PathBuf>, limit: Option<usize>, db: Option<PathBuf>) -> Result<()> {
+    let folder = chosen_folder(folder)?;
+    let mut images: Vec<(PathBuf, std::time::SystemTime)> = folder_entries(&folder)
+        .with_context(|| format!("reading {}", folder.display()))?
+        .into_iter()
+        .filter(|(path, attrs)| is_indexable_image(path) && !is_cloud_only(*attrs))
+        .map(|(path, _)| {
+            let modified = std::fs::metadata(&path)
+                .and_then(|meta| meta.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            (path, modified)
+        })
+        .collect();
+    images.sort_by_key(|(_, modified)| std::cmp::Reverse(*modified));
+    images.truncate(limit.unwrap_or(usize::MAX));
+
+    let languages =
+        default_ocr_languages(&ocr::installed_languages()?, &ocr::preferred_languages()?);
+    if languages.is_empty() {
+        bail!("no OCR language installed on this PC");
+    }
+    let db = database_path(db)?;
+    let engine = Engine::open(&db, WindowsRecognizer::new(&languages)?)
+        .with_context(|| format!("opening {}", db.display()))?;
+
+    println!(
+        "Indexing {} images from {} ({}) into {}",
+        images.len(),
+        folder.display(),
+        languages.join(", "),
+        db.display()
+    );
+    let started = Instant::now();
+    let mut failed = 0usize;
+    for (done, (path, _)) in images.iter().enumerate() {
+        if let Err(error) = engine.index_file(path) {
+            failed += 1;
+            eprintln!("  skipped: {error}");
+        }
+        if (done + 1) % 50 == 0 {
+            println!("  {}/{} …", done + 1, images.len());
+        }
+    }
+    println!(
+        "Done: {} indexed, {failed} failed, in {:.0} s",
+        images.len() - failed,
+        started.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
+fn search(query: &str, db: Option<PathBuf>) -> Result<()> {
+    let db = database_path(db)?;
+    if !db.exists() {
+        bail!("no index at {} yet; run `lakta index` first", db.display());
+    }
+    // Searching never runs OCR, so no languages are needed.
+    let engine = Engine::open(&db, WindowsRecognizer::new(&[])?)?;
+    let hits = engine.search(query)?;
+    if hits.is_empty() {
+        println!("No matches for {query:?}.");
+    }
+    for hit in &hits {
+        println!("{}", hit.path.display());
+        if let Some(snippet) = &hit.snippet {
+            println!("    {snippet}");
         }
     }
     Ok(())
@@ -341,7 +460,7 @@ fn run_passes(
                                     failed: false,
                                 },
                                 size: Some((output.width, output.height)),
-                                text: keep_text.then_some(output.text),
+                                text: keep_text.then_some((output.text, output.words)),
                             },
                             Err(_) => Pass {
                                 image,
@@ -375,6 +494,35 @@ fn run_passes(
         .into_inner()
         .map_err(|_| anyhow::anyhow!("a worker panicked"))?;
     Ok(passes)
+}
+
+/// The folder a command works on: the one given, or the Screenshots folder.
+/// Made absolute, so each file has one spelling in the index.
+fn chosen_folder(folder: Option<PathBuf>) -> Result<PathBuf> {
+    let (folder, given) = match folder {
+        Some(folder) => (folder, true),
+        None => (
+            folders::screenshots().context("finding your Screenshots folder")?,
+            false,
+        ),
+    };
+    let folder = std::path::absolute(&folder)?;
+    if !folder.is_dir() {
+        if given {
+            bail!(
+                "the folder {} doesn't exist.\n\
+                 Create it and copy a few screenshots into it, or leave the folder out \
+                 to use your Screenshots folder.",
+                folder.display()
+            );
+        }
+        bail!(
+            "your Screenshots folder ({}) doesn't exist yet. Take a screenshot with \
+             Win+Shift+S first, or pass a folder.",
+            folder.display()
+        );
+    }
+    Ok(folder)
 }
 
 /// Files directly inside `folder` with their attributes, read without

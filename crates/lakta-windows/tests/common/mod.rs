@@ -23,8 +23,20 @@ pub struct Rendered {
     pub pixels: Vec<u8>,
 }
 
-/// Renders one line of `text` at `font_px` pixels high.
+/// One line of text to render, `top` pixels from the top of the image.
+pub struct Line<'a> {
+    pub text: &'a str,
+    pub top: i32,
+    pub rtl: bool,
+}
+
+/// Renders one line of `text` at `font_px` pixels high, near the top.
 pub fn render_text(text: &str, width: u32, height: u32, font_px: i32, rtl: bool) -> Rendered {
+    render_lines(&[Line { text, top: 40, rtl }], width, height, font_px)
+}
+
+/// Renders several lines of text at `font_px` pixels high.
+pub fn render_lines(lines: &[Line<'_>], width: u32, height: u32, font_px: i32) -> Rendered {
     unsafe {
         let dc = CreateCompatibleDC(None);
         let mut info = BITMAPINFO::default();
@@ -61,18 +73,20 @@ pub fn render_text(text: &str, width: u32, height: u32, font_px: i32, rtl: bool)
         SetTextColor(dc, COLORREF(0));
         SetBkMode(dc, TRANSPARENT);
 
-        let mut wide: Vec<u16> = text.encode_utf16().collect();
-        let mut rect = RECT {
-            left: 40,
-            top: 40,
-            right: width as i32 - 40,
-            bottom: height as i32 - 40,
-        };
-        let mut format = DT_SINGLELINE | DT_NOPREFIX;
-        if rtl {
-            format |= DT_RTLREADING | DT_RIGHT;
+        for line in lines {
+            let mut wide: Vec<u16> = line.text.encode_utf16().collect();
+            let mut rect = RECT {
+                left: 40,
+                top: line.top,
+                right: width as i32 - 40,
+                bottom: height as i32,
+            };
+            let mut format = DT_SINGLELINE | DT_NOPREFIX;
+            if line.rtl {
+                format |= DT_RTLREADING | DT_RIGHT;
+            }
+            DrawTextW(dc, &mut wide, &mut rect, format);
         }
-        DrawTextW(dc, &mut wide, &mut rect, format);
         let _ = GdiFlush();
 
         let len = (width * height * 4) as usize;

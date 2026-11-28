@@ -9,6 +9,10 @@ rust-version.workspace = true
 
 [dependencies]
 fastrand = "2.5"
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
 
 [lints]
 workspace = true

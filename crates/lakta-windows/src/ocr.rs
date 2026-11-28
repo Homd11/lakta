@@ -4,7 +4,7 @@ use std::path::Path;
 
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{
-    BitmapAlphaMode, BitmapDecoder, BitmapInterpolationMode, BitmapPixelFormat, BitmapTransform,
+    BitmapAlphaMode, BitmapBounds, BitmapDecoder, BitmapPixelFormat, BitmapTransform,
     ColorManagementMode, ExifOrientationMode, SoftwareBitmap,
 };
 use windows::Media::Ocr::OcrEngine;
@@ -12,6 +12,10 @@ use windows::Security::Cryptography::CryptographicBuffer;
 use windows::Storage::{FileAccessMode, StorageFile};
 use windows::System::UserProfile::GlobalizationPreferences;
 use windows::core::HSTRING;
+
+use lakta_core::engine::{Recognized, TextRecognizer};
+use lakta_core::ocr_merge::{Rect, Word};
+use lakta_core::tiles::tile_plan;
 
 use crate::{Error, Result, com};
 
@@ -41,14 +45,58 @@ pub fn max_image_dimension() -> Result<u32> {
 }
 
 /// Recognized text from one image.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct OcrOutput {
     /// All recognized lines, joined with newlines.
     pub text: String,
+    /// Recognized words, boxes in original image coordinates.
+    pub words: Vec<Word>,
     /// The original image width in pixels, before any scaling.
     pub width: u32,
     /// The original image height in pixels, before any scaling.
     pub height: u32,
+}
+
+/// Windows OCR as Lakta's `TextRecognizer` port, one engine per language.
+pub struct WindowsRecognizer {
+    languages: Vec<String>,
+    engines: Vec<Ocr>,
+}
+
+impl WindowsRecognizer {
+    /// Creates engines for `languages`, which must all be installed.
+    pub fn new(languages: &[String]) -> Result<Self> {
+        let engines = languages
+            .iter()
+            .map(|language| Ocr::new(language))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self {
+            languages: languages.to_vec(),
+            engines,
+        })
+    }
+}
+
+impl TextRecognizer for WindowsRecognizer {
+    fn languages(&self) -> &[String] {
+        &self.languages
+    }
+
+    fn recognize(&self, path: &Path, language: &str) -> std::result::Result<Recognized, String> {
+        let index = self
+            .languages
+            .iter()
+            .position(|enabled| enabled == language)
+            .ok_or_else(|| format!("OCR language {language} is not enabled"))?;
+        let output = self.engines[index]
+            .recognize_file(path)
+            .map_err(|error| error.to_string())?;
+        Ok(Recognized {
+            width: output.width,
+            height: output.height,
+            words: output.words,
+        })
+    }
 }
 
 /// An OCR engine for one language.
@@ -73,35 +121,52 @@ impl Ocr {
 
     /// Reads the text in an image file (PNG, JPEG, BMP).
     ///
-    /// Images larger than the engine's maximum are scaled down first. The
-    /// caller must not pass cloud-only files: opening one downloads it.
+    /// Tall or oversized images are read as overlapping tiles (see
+    /// `lakta_core::tiles`), so `text` may repeat lines from the overlaps;
+    /// the engine's merge removes those duplicates by position. The caller
+    /// must not pass cloud-only files: opening one downloads it.
     pub fn recognize_file(&self, path: &Path) -> Result<OcrOutput> {
         com::ensure();
-        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?.join()?;
+        // StorageFile needs an absolute path with backslashes; turn relative
+        // paths and forward slashes into one (GetFullPathNameW).
+        let full = std::path::absolute(path)?;
+        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(full.as_os_str()))?.join()?;
         let stream = file.OpenAsync(FileAccessMode::Read)?.join()?;
         let decoder = BitmapDecoder::CreateAsync(&stream)?.join()?;
 
         let (width, height) = (decoder.PixelWidth()?, decoder.PixelHeight()?);
-        let max = OcrEngine::MaxImageDimension()?;
-        let bitmap = if width > max || height > max {
-            let scale = f64::from(max) / f64::from(width.max(height));
-            let transform = BitmapTransform::new()?;
-            transform.SetScaledWidth(scaled(width, scale))?;
-            transform.SetScaledHeight(scaled(height, scale))?;
-            transform.SetInterpolationMode(BitmapInterpolationMode::Fant)?;
-            decoder
-                .GetSoftwareBitmapTransformedAsync(
-                    BitmapPixelFormat::Bgra8,
-                    BitmapAlphaMode::Premultiplied,
-                    &transform,
-                    ExifOrientationMode::IgnoreExifOrientation,
-                    ColorManagementMode::DoNotColorManage,
-                )?
-                .join()?
-        } else {
-            decoder.GetSoftwareBitmapAsync()?.join()?
+        let tiles = tile_plan(width, height, OcrEngine::MaxImageDimension()?);
+        let mut output = OcrOutput {
+            width,
+            height,
+            ..OcrOutput::default()
         };
-        self.recognize(&bitmap, width, height)
+        let mut lines = Vec::new();
+        for tile in tiles {
+            let bitmap = if (tile.width, tile.height) == (width, height) {
+                decoder.GetSoftwareBitmapAsync()?.join()?
+            } else {
+                let transform = BitmapTransform::new()?;
+                transform.SetBounds(BitmapBounds {
+                    X: tile.x,
+                    Y: tile.y,
+                    Width: tile.width,
+                    Height: tile.height,
+                })?;
+                decoder
+                    .GetSoftwareBitmapTransformedAsync(
+                        BitmapPixelFormat::Bgra8,
+                        BitmapAlphaMode::Premultiplied,
+                        &transform,
+                        ExifOrientationMode::IgnoreExifOrientation,
+                        ColorManagementMode::DoNotColorManage,
+                    )?
+                    .join()?
+            };
+            self.read_into(&bitmap, tile.x, tile.y, &mut lines, &mut output.words)?;
+        }
+        output.text = lines.join("\n");
+        Ok(output)
     }
 
     /// Reads the text in raw top-down BGRA8 pixels.
@@ -121,25 +186,43 @@ impl Ocr {
         };
         let buffer = CryptographicBuffer::CreateFromByteArray(pixels)?;
         let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&buffer, BitmapPixelFormat::Bgra8, w, h)?;
-        self.recognize(&bitmap, width, height)
-    }
-
-    /// Runs OCR; `width` and `height` are the original image size.
-    fn recognize(&self, bitmap: &SoftwareBitmap, width: u32, height: u32) -> Result<OcrOutput> {
-        let result = self.engine.RecognizeAsync(bitmap)?.join()?;
-        let mut lines = Vec::new();
-        for line in result.Lines()? {
-            lines.push(line.Text()?.to_string_lossy());
-        }
-        Ok(OcrOutput {
-            text: lines.join("\n"),
+        let mut output = OcrOutput {
             width,
             height,
-        })
+            ..OcrOutput::default()
+        };
+        let mut lines = Vec::new();
+        self.read_into(&bitmap, 0, 0, &mut lines, &mut output.words)?;
+        output.text = lines.join("\n");
+        Ok(output)
     }
-}
 
-/// Scales one side, rounding down but never to zero.
-fn scaled(side: u32, scale: f64) -> u32 {
-    ((f64::from(side) * scale) as u32).max(1)
+    /// Runs OCR on one tile at (`left`, `top`) of the original image, adding
+    /// its lines and its words (moved to original coordinates).
+    fn read_into(
+        &self,
+        bitmap: &SoftwareBitmap,
+        left: u32,
+        top: u32,
+        lines: &mut Vec<String>,
+        words: &mut Vec<Word>,
+    ) -> Result<()> {
+        let result = self.engine.RecognizeAsync(bitmap)?.join()?;
+        for line in result.Lines()? {
+            lines.push(line.Text()?.to_string_lossy());
+            for word in line.Words()? {
+                let rect = word.BoundingRect()?;
+                words.push(Word {
+                    text: word.Text()?.to_string_lossy(),
+                    rect: Rect {
+                        x: rect.X + left as f32,
+                        y: rect.Y + top as f32,
+                        width: rect.Width,
+                        height: rect.Height,
+                    },
+                });
+            }
+        }
+        Ok(())
+    }
 }
