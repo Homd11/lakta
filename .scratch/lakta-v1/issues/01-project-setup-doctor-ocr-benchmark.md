@@ -12,9 +12,9 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** done, except the author's accuracy check
 
-- [ ] The pure logic is written test-first and `cargo test` passes: choosing the default OCR languages, picking only image files for the sample, and computing the stats.
-- [ ] On the author's PC, `lakta doctor` shows `ar-SA` and `en-US`, the OneDrive Screenshots path, and that `Win+Shift+F` is available.
-- [ ] `lakta bench` runs on 50 of the author's real screenshots and prints the numbers.
+- [x] The pure logic is written test-first and `cargo test` passes: choosing the default OCR languages, picking only image files for the sample, and computing the stats.
+- [x] On the author's PC, `lakta doctor` shows `ar-SA` and `en-US`, the OneDrive Screenshots path, and that `Win+Shift+F` is available.
+- [x] `lakta bench` runs on 50 of the author's real screenshots and prints the numbers.
 - [ ] `docs/benchmarks/ocr-v1.md` records the aggregate results (no screenshot text), the default worker-count rule, and a go/no-go on Arabic and game-screenshot accuracy based on a local manual check of about 10 images.

@@ -1,0 +1,25 @@
+//! Thin Windows adapters for Lakta.
+//!
+//! Each module wraps one Windows API with as little logic as possible; the
+//! decisions live in `lakta-core`. Everything here is Windows-only.
+#![cfg(windows)]
+
+mod com;
+pub mod files;
+pub mod folders;
+pub mod hotkey;
+pub mod ocr;
+pub mod system;
+
+/// Errors from Windows adapters.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("Windows API error: {0}")]
+    Windows(#[from] windows::core::Error),
+    #[error("the OCR language {0} is not installed on this PC")]
+    OcrLanguageNotInstalled(String),
+    #[error("invalid image data: {0}")]
+    InvalidImage(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;

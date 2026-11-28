@@ -15,3 +15,4 @@ The CLI gains `lakta index <folder>` (one pass, sequential) and `lakta search <q
 - [ ] `فاتورة` finds `الفاتورة`.
 - [ ] Indexing the same file twice doesn't create a duplicate.
 - [ ] Manual check: after `lakta index` on a sample folder, `lakta search` finds a known screenshot.
+- [ ] **Long screenshots** (4:1 or thinner, about 4–10% of real ones) go through OCR as overlapping tiles, so text isn't lost. A generated 1080×9000 test image with text near the top, middle and bottom has all three lines found. (Added from ticket 01's benchmark findings.)
