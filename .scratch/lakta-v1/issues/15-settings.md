@@ -20,3 +20,7 @@
 - [ ] Picking a hotkey that can't be registered shows an error, and a non-Win combination shows a warning.
 - [ ] "Start with Windows" adds and removes the autostart entry.
 - [ ] Clearing the index empties search, and the image files stay untouched.
+
+## Notes from the ticket 04–05 reviews
+
+- **Path canonicalization:** queue keys lowercase paths with Unicode rules, while SQLite's `NOCASE` folds ASCII only. Give watched folders and paths one canonical form when the watched-folder table arrives here.

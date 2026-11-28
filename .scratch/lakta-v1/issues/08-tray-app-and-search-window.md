@@ -25,3 +25,17 @@
 - [ ] The tray menu works.
 - [ ] The Windows 10 notice shows on first run there. Tested with a faked OS version if no Windows 10 machine is available.
 - [ ] No network requests at all, confirmed with the CSP and in DevTools.
+
+## Notes from the ticket 04–05 reviews (prerequisites)
+
+- **Thread safety:** `Engine` is `!Send`, because its boxed `Clock` and `FileProbe` lack `Send` bounds and it uses `RefCell`. Add `+ Send` (the test fakes move from `Rc` to `Arc`) so the engine can live in Tauri state behind a `Mutex`.
+- **Keep OCR off the search thread** (see ticket 07), so typing stays under the 100 ms target while indexing runs.
+- **Scheduling:**
+  - Use a monotonic clock for the queue's due times; a wall-clock step backwards currently stalls retries.
+  - Add an engine `next_due()` so the idle loop can block instead of waking 10 times a second.
+- **Resilience:**
+  - Log and continue on DB errors, instead of stopping the way `lakta run` does.
+  - Show translated, short error messages.
+  - Coalesce the reconciles triggered by watcher error events.
+  - Give a one-time tray notice for a folder that can't be watched, instead of a line every 5 s.
+- **Watch overflow:** Windows' watcher (via `notify`) never reports errors or buffer overflows. Add a periodic safety reconcile, or an own `ReadDirectoryChangesW` adapter, so a dropped burst of events is caught.

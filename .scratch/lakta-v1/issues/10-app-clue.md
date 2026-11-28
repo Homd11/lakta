@@ -18,3 +18,8 @@
 - [ ] Search finds a screenshot by its app name and by its window title.
 - [ ] Screenshots found during reconciliation have no clue.
 - [ ] Manual check: a Win+Shift+S snip over a browser tab is found by searching that tab's title.
+
+## Notes from the ticket 04–05 reviews
+
+- **Capture time:** attaching the clue at file-creation time needs a `created` time in `FileStat`. `GetFileAttributesExW` (used by `WindowsFiles::stat` since ticket 05) already returns it.
+- **Live versus reconciled:** the queue already marks backlog tasks apart from live ones, so reconciled files can skip the clue.
