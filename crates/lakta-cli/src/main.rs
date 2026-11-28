@@ -25,7 +25,7 @@ use lakta_core::winver::{snipping_tool_saves_files, windows_product_name};
 use lakta_windows::files::WindowsFiles;
 use lakta_windows::ocr::WindowsRecognizer;
 use lakta_windows::system::WindowsClock;
-use lakta_windows::watcher::{FileEvent, FolderWatcher};
+use lakta_windows::watcher::{FileEvent, FolderWatcher, Poll};
 use lakta_windows::{files, folders, hotkey, ocr, system};
 
 #[derive(Parser)]
@@ -427,6 +427,10 @@ fn index(folder: Option<PathBuf>, limit: Option<usize>, db: Option<PathBuf>) -> 
 /// How long `run` waits for file events before checking what's due.
 const RUN_TICK: Duration = Duration::from_millis(100);
 
+/// How often `run` looks for watched folders that didn't exist yet. A cheap
+/// directory check, so a few seconds is plenty for a first screenshot.
+const MISSING_FOLDER_CHECK: Duration = Duration::from_secs(5);
+
 /// Watches folders and keeps the index current until Ctrl+C.
 fn run(folders: Vec<PathBuf>, db: Option<PathBuf>) -> Result<()> {
     let explicit = folders
@@ -449,16 +453,16 @@ fn run(folders: Vec<PathBuf>, db: Option<PathBuf>) -> Result<()> {
         .with_context(|| format!("opening {}", db.display()))?
         .with_probe(WindowsFiles);
 
-    // A folder that doesn't exist can't be watched (a new PC's Screenshots
-    // folder appears with the first snip), so it's skipped with a notice.
-    let (watched, missing): (Vec<_>, Vec<_>) = folders.iter().cloned().partition(|f| f.is_dir());
+    // A folder that doesn't exist can't be watched yet (a new PC's
+    // Screenshots folder appears with the first snip). It's checked again
+    // every MISSING_FOLDER_CHECK and watched once it shows up.
+    let (watched, mut missing): (Vec<_>, Vec<_>) =
+        folders.iter().cloned().partition(|f| f.is_dir());
     for folder in &missing {
-        eprintln!("Not watching {}: it doesn't exist yet.", folder.display());
+        eprintln!("Waiting for {}: it doesn't exist yet.", folder.display());
     }
-    if watched.is_empty() {
-        bail!("none of the folders to watch exist; pass an existing one with --folder");
-    }
-    let watcher = FolderWatcher::start(&watched)?;
+    let mut watched = watched;
+    let mut watcher = FolderWatcher::start(&watched)?;
     // Catch up on whatever happened while Lakta wasn't running. After the
     // watcher starts, so a file that lands in between isn't missed.
     engine.reconcile(&folders)?;
@@ -468,16 +472,58 @@ fn run(folders: Vec<PathBuf>, db: Option<PathBuf>) -> Result<()> {
     println!("Press Ctrl+C to stop.");
 
     let mut busy = false;
+    let mut last_folder_check = Instant::now();
     loop {
         // After reading a file, check for events without waiting: the
         // startup backlog shouldn't make new screenshots wait.
-        let mut event = watcher.recv_timeout(if busy { Duration::ZERO } else { RUN_TICK });
-        while let Some(current) = event {
-            match current {
-                FileEvent::Changed(path) => engine.file_changed(&path)?,
-                FileEvent::Removed(path) => engine.file_removed(&path)?,
+        let mut poll = watcher.recv_timeout(if busy { Duration::ZERO } else { RUN_TICK });
+        loop {
+            match poll {
+                Poll::Event(FileEvent::Changed(path)) => engine.file_changed(&path)?,
+                Poll::Event(FileEvent::Removed(path)) => engine.file_removed(&path)?,
+                Poll::Event(FileEvent::Error(message)) => {
+                    // Events may have been missed (an overflowed buffer, or a
+                    // folder that was deleted or unmounted): look again.
+                    eprintln!("Watcher problem ({message}); re-checking your folders.");
+                    for folder in watched
+                        .iter()
+                        .filter(|f| !f.is_dir())
+                        .cloned()
+                        .collect::<Vec<_>>()
+                    {
+                        watcher.remove(&folder);
+                        watched.retain(|w| w != &folder);
+                        missing.push(folder);
+                    }
+                    engine.reconcile(&watched)?;
+                }
+                Poll::Idle => break,
+                Poll::Disconnected => bail!(
+                    "the folder watcher stopped unexpectedly, so new screenshots \
+                     would no longer be noticed. Restart `lakta run`."
+                ),
             }
-            event = watcher.recv_timeout(Duration::ZERO);
+            poll = watcher.recv_timeout(Duration::ZERO);
+        }
+
+        if !missing.is_empty() && last_folder_check.elapsed() >= MISSING_FOLDER_CHECK {
+            last_folder_check = Instant::now();
+            for folder in missing
+                .iter()
+                .filter(|f| f.is_dir())
+                .cloned()
+                .collect::<Vec<_>>()
+            {
+                match watcher.add(&folder) {
+                    Ok(()) => {
+                        println!("Now watching {}", folder.display());
+                        missing.retain(|m| m != &folder);
+                        watched.push(folder.clone());
+                        engine.reconcile(&[folder])?;
+                    }
+                    Err(error) => eprintln!("Could not watch {}: {error}", folder.display()),
+                }
+            }
         }
 
         let outcomes = engine.process_due()?;

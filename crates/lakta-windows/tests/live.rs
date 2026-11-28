@@ -12,7 +12,7 @@ use lakta_core::engine::FileProbe;
 use lakta_core::files::is_cloud_only;
 use lakta_windows::files::WindowsFiles;
 use lakta_windows::folders;
-use lakta_windows::watcher::{FileEvent, FolderWatcher};
+use lakta_windows::watcher::{FileEvent, FolderWatcher, Poll};
 
 #[test]
 fn the_probe_reports_size_time_and_attributes_of_a_file() {
@@ -78,7 +78,7 @@ fn wait_for(
 ) -> Option<FileEvent> {
     let deadline = Instant::now() + Duration::from_secs(seconds);
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-        if let Some(event) = watcher.recv_timeout(left.min(Duration::from_millis(100))) {
+        if let Poll::Event(event) = watcher.recv_timeout(left.min(Duration::from_millis(100))) {
             if wanted(&event) {
                 return Some(event);
             }
@@ -90,6 +90,7 @@ fn wait_for(
 fn is_about(event: &FileEvent, path: &Path) -> bool {
     match event {
         FileEvent::Changed(p) | FileEvent::Removed(p) => p == path,
+        FileEvent::Error(_) => false,
     }
 }
 
@@ -160,4 +161,58 @@ fn the_watcher_reports_a_rename_as_gone_and_new() {
     });
     assert!(gone.is_some(), "no event for the old name");
     assert!(new.is_some(), "no event for the new name");
+}
+
+#[test]
+fn a_watcher_whose_source_died_says_so_instead_of_idling() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let watcher = FolderWatcher::from_events(receiver);
+    sender
+        .send(FileEvent::Changed(PathBuf::from("a.png")))
+        .unwrap();
+
+    assert_eq!(
+        watcher.recv_timeout(Duration::from_millis(10)),
+        Poll::Event(FileEvent::Changed(PathBuf::from("a.png")))
+    );
+    assert_eq!(watcher.recv_timeout(Duration::from_millis(10)), Poll::Idle);
+    drop(sender);
+    assert_eq!(
+        watcher.recv_timeout(Duration::from_millis(10)),
+        Poll::Disconnected
+    );
+}
+
+#[test]
+fn a_folder_added_to_a_running_watcher_delivers_events() {
+    let first = common::temp_dir("watch-add-first");
+    let later = common::temp_dir("watch-add-later");
+    let mut watcher = FolderWatcher::start(std::slice::from_ref(&first)).unwrap();
+    let path = later.join("late.bmp");
+
+    watcher.add(&later).unwrap();
+    std::fs::write(&path, b"x").unwrap();
+
+    let event = wait_for(&watcher, 2, |event| is_about(event, &path));
+    assert!(event.is_some(), "no event from the added folder");
+}
+
+#[test]
+fn adding_a_missing_folder_is_an_error() {
+    let dir = common::temp_dir("watch-add-missing");
+    let mut watcher = FolderWatcher::start(std::slice::from_ref(&dir)).unwrap();
+
+    assert!(watcher.add(&dir.join("gone")).is_err());
+}
+
+#[test]
+fn a_removed_folder_stops_delivering_events() {
+    let dir = common::temp_dir("watch-remove");
+    let mut watcher = FolderWatcher::start(std::slice::from_ref(&dir)).unwrap();
+    let path = dir.join("after.bmp");
+
+    watcher.remove(&dir);
+    std::fs::write(&path, b"x").unwrap();
+
+    assert!(wait_for(&watcher, 1, |event| is_about(event, &path)).is_none());
 }
