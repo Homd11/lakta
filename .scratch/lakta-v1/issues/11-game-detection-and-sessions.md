@@ -1,0 +1,16 @@
+# 11: Game detection and sessions
+
+**What to build:** Detecting when the user is in a game, and grouping game screenshots into sessions:
+
+- **"In game"** means the foreground app covers its whole monitor or the notification state reports D3D fullscreen or busy, and it isn't a known browser or media player. A per-app user override takes precedence.
+- **While in game,** indexing pauses. New screenshots still get their record, app clue and thumbnail right away; their OCR waits until the game ends.
+- **Game sessions** start when the game is first in front and end when its process exits. Screenshots taken during a session are linked to it.
+
+**Blocked by:** 10, 07
+
+**Status:** ready-for-agent
+
+- [ ] With fake foreground and clock events: no OCR calls happen while in game, and they resume afterwards.
+- [ ] A screenshot taken during a game is searchable by app name right away, and by its text after the game ends.
+- [ ] A session ends when the game process exits, and its screenshots are linked to it.
+- [ ] A fullscreen browser or video player doesn't count as a game, and the user override wins over the detection.

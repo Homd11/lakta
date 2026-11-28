@@ -4,9 +4,11 @@ Working name: **Lakta** (Arabic for "a shot / snapshot"). Easy to rename later.
 
 ## Problem Statement
 
-I take a lot of screenshots: 5,856 so far, almost all with Win+Shift+S. A few more come from Xbox Game Bar while gaming. They all land in folders named like `Screenshot 2026-11-27 150700.png`, so finding a specific one is hopeless. I remember what was *in* it ("the invoice", "error 0x80070005", "that Valorant ace"), not when I took it.
+Lakta is open source and meant for anyone on Windows, not one machine. "The user" below means any Windows user. The author's own setup is the first real test case: 5,856 screenshots, Arabic and English, gaming with Valorant.
 
-Windows Recall could do this, but it needs a Copilot+ PC and records my whole screen all the time, which I don't want. I want something small that only looks at my screenshot folders, works fully offline, reads Arabic and English, and finds a screenshot from one word.
+Many people take a lot of screenshots, mostly with Win+Shift+S and some with Xbox Game Bar while gaming. They all land in folders named like `Screenshot 2026-11-27 150700.png`, so finding a specific one is hopeless. People remember what was *in* a screenshot ("the invoice", "error 0x80070005", "that Valorant ace"), not when they took it.
+
+Windows Recall could do this, but it needs a Copilot+ PC and records the whole screen all the time, which many people don't want. Users want something small that only looks at their screenshot folders, works fully offline, reads their languages, and finds a screenshot from one word.
 
 Game screenshots are the hard case. They usually contain no useful text, so text recognition alone can't find "valorant".
 
@@ -14,19 +16,20 @@ Game screenshots are the hard case. They usually contain no useful text, so text
 
 A small Windows tray app that:
 
-- **Watches only the folders I choose.** By default that's my real Screenshots folder (wherever OneDrive moved it) and the Game Bar captures folder.
-- **Reads the text in every new screenshot** with the OCR engine built into Windows, in Arabic and English, and stores it in a local search index.
+- **Watches only the folders the user chooses.** By default that's their real Screenshots folder (wherever OneDrive or the user moved it) and the Game Bar captures folder.
+- **Reads the text in every new screenshot** with the OCR engine built into Windows, in each OCR language installed on that PC that the user enables, and stores it in a local search index.
 - **Remembers which app and window were on screen** when each screenshot was taken, so `valorant` or the name of a YouTube channel finds it even with no text in the image.
-- **Opens a search window from a global hotkey.** Results appear as I type, and keyboard shortcuts copy the image, copy its text, open it, or show it in Explorer.
-- **Lets me tag game screenshots without interrupting a match.** After the game closes, it offers to tag that session's screenshots in one go. An optional, non-intrusive in-game hint lets me tag one right away if I choose to.
-- **Never uses the internet,** and never downloads OneDrive files that live only in the cloud.
+- **Opens a search window from a global hotkey.** Results appear as the user types, and keyboard shortcuts copy the image, copy its text, open it, or show it in Explorer.
+- **Lets gamers tag game screenshots without interrupting a match.** After the game closes, it offers to tag that session's screenshots in one go. An optional, non-intrusive in-game hint lets them tag one right away if they choose to.
+- **Never uses the internet,** and never downloads cloud-only files (OneDrive or any other cloud-files provider).
 
 ## Goals
 
-1. Find any screenshot that contains readable text by typing one word I saw in it, in Arabic or English, in well under a second.
+1. Find any screenshot that contains readable text by typing one word seen in it, in any enabled OCR language (Arabic and English get special care), in well under a second.
 2. Find game and browser screenshots by app name or window title.
 3. Stay invisible: tiny idle footprint, no lag while gaming, no focus stealing.
-4. Index my existing 5,856 screenshots once in the background, then each new one within a few seconds.
+4. Index a user's existing screenshots (thousands) once in the background, then each new one within a few seconds.
+5. Work on any supported Windows PC with no setup: no hard-coded paths, languages, hotkeys or hardware assumptions.
 
 ## Non-goals (v1)
 
@@ -35,7 +38,7 @@ A small Windows tray app that:
 - Watching the clipboard for snips that were never saved to disk.
 - Sync between PCs, cloud backup, or sharing.
 - Editing or annotating screenshots.
-- Auto-update, installers or code signing beyond a working local build.
+- Auto-update and paid code signing. Unsigned builds trigger a SmartScreen warning; the README explains this.
 
 ## Anti-goals (a failure even if it "works")
 
@@ -44,15 +47,47 @@ A small Windows tray app that:
 - It injects into, hooks into, or reads the memory of a game process (Vanguard risk).
 - It steals keyboard focus while a game is in front.
 - It causes noticeable stutter in games through heavy background indexing.
-- It modifies, moves or deletes my image files.
+- It modifies, moves or deletes the user's image files.
 - It saves window titles from private/incognito browser windows.
+- It only works on the author's PC: hard-coded paths, languages or hardware assumptions.
+- The repository contains anyone's real screenshots or OCR text from them.
 
 ## Constraints
 
-- Windows 11 x64 only. On this PC: OneDrive-redirected Pictures folder; Windows OCR languages `ar-SA` and `en-US` installed; MSVC (VS 2022), WebView2, Node and git present; Rust not yet installed.
+- **Windows 11 first; Windows 10 22H2 supported with a known gap. x64 only in v1.** ARM64 comes later if users ask for it; we can't test it and it doubles the release builds.
+  - **Windows 10 gap:** Win+Shift+S there copies to the clipboard without saving a file, so only screenshots saved as files are indexed (Win+PrtScn, Game Bar, other tools).
+  - **How users learn this:** on first run on Windows 10, Lakta shows this in the app itself, not only in the README, because people don't read READMEs.
+  - Saving snips from the clipboard is a v2 candidate.
 - Rust stable. The UI is a web page in a Tauri v2 window.
-- Everything stays on this PC. Data lives in `%LOCALAPPDATA%\Lakta`, never in OneDrive.
-- Arabic must display correctly (letters joined, right-to-left) everywhere it appears.
+- Everything stays on the user's PC. Data lives in `%LOCALAPPDATA%\Lakta`, never in a synced folder.
+- Arabic and other right-to-left languages must display correctly (letters joined, right to left) everywhere they appear.
+
+## Open source and portability
+
+- **License:** MIT OR Apache-2.0 (the usual Rust dual license).
+- **Nothing machine-specific in code or config:**
+  - Folders come from Windows known-folder lookups and user settings.
+  - OCR languages come from what Windows reports as installed at runtime.
+  - The hotkey is checked when registered.
+  - Memory behavior is a setting.
+- **OCR languages:**
+  - Lakta lists the OCR languages installed on the PC and runs one pass per *enabled* language.
+  - **Default:** the user's Windows display languages that have OCR installed, plus English when it's installed. This avoids running 10 passes on a PC with many language packs.
+  - Settings let the user toggle each language and explain how to install a missing one (Windows Settings → Language, or the `Language.OCR` optional feature).
+  - If no OCR language is installed at all, Lakta still indexes file names, folders, app clues and tags, and shows how to add one.
+- **Text normalization:** Unicode case folding for all scripts, Arabic-specific normalization (below), and diacritic removal for Latin scripts. The rules are kept in one place so contributors can add rules for other languages.
+- **Interface language:** English and Arabic at launch. The UI follows the Windows display language, with an override in Settings. All UI text lives in translation files, so others can add languages.
+- **Date words:** English, Modern Standard Arabic and Egyptian Arabic at launch, in a table contributors can extend.
+- **Private-browsing markers:** titles are localized ("Incognito", "InPrivate", "التصفح المتخفي", …). The marker list covers major browsers in the UI languages above and is easy to extend. The README documents this as best-effort.
+- **Low-memory PCs:** "Keep search window ready" (on by default) keeps the window hidden in memory. Turning it off destroys the window on close, saving about 100 MB at the cost of a slower open.
+- **Repository basics:**
+  - A README in English and Arabic, with a privacy statement (no network, no telemetry) and screenshots that contain no personal data.
+  - CONTRIBUTING notes and a license file.
+  - GitHub Actions on a Windows x64 runner: format check, clippy, tests, and the release build. CI is set up after the OCR benchmark and the first end-to-end search work, not before.
+- **Distribution:** one installer (Tauri's NSIS bundle), attached to GitHub Releases. There's no portable `.exe` in v1. An installer gives autostart a stable path and a clean uninstall; a loose `.exe` run from Downloads breaks autostart when moved.
+  - **Data location:** all data (database, thumbnails, WebView2 data) goes to `%LOCALAPPDATA%\Lakta`, never next to the `.exe`. The builder confirms Tauri's WebView2 data folder lands there.
+- **SmartScreen:** the installer is unsigned in v1, so Windows shows "Windows protected your PC". The README explains this near the download link and shows how to verify the release checksum. Free code signing for open-source projects (for example SignPath Foundation) is a later step.
+- **Test data:** fixture images are generated by the tests (rendered text) or made specifically for the repo with no personal content. The author's real screenshots are used only for local benchmarking and never committed. Only aggregate numbers from that benchmark go into the repo.
 
 ## Approaches considered
 
@@ -64,7 +99,7 @@ A small Windows tray app that:
 | Native Win32 + DirectWrite | Perfect | Lowest | Several times more UI code; thumbnail grid and tag screen are painful | Rejected for v1 |
 | egui | Broken (letters not joined, wrong direction) | Low | Low | Ruled out |
 
-**Process model:** one Tauri process that lives in the tray. The watcher, indexer and foreground tracker run on Rust threads. The search window is created on first use and then only hidden, never destroyed, so every later open is instant. That costs about 80–150 MB of WebView2 memory, which is acceptable on this 32 GB PC. Destroying and recreating it would add roughly half a second to most opens, because searches are occasional. A separate background service plus a UI process was considered and rejected: two processes to install and keep in sync, for little gain.
+**Process model:** one Tauri process that lives in the tray. The watcher, indexer and foreground tracker run on Rust threads. The search window is created on first use and then only hidden, never destroyed, so every later open is instant. That costs about 80–150 MB of WebView2 memory, acceptable on typical 8 GB+ PCs. Users on low-memory PCs can turn it off in Settings. Destroying and recreating it would add roughly half a second to most opens, because searches are occasional. A separate background service plus a UI process was considered and rejected: two processes to install and keep in sync, for little gain.
 
 **Search matching:** FTS5 with the default word tokenizer misses `فاتورة` inside `الفاتورة`. A trigram tokenizer fixes that but can't match terms under 3 characters (`IP`, `AI`), and a `LIKE '%IP%'` fallback matches junk ("ship", "script"). **Chosen:** a trigram index for terms of 3+ characters, plus a whole-word index for shorter terms.
 
@@ -72,18 +107,18 @@ A small Windows tray app that:
 
 ### Indexing
 
-1. As a user, I want Lakta to find my real Screenshots folder even though OneDrive moved it, so that it works without setup.
+1. As a user, I want Lakta to find my real Screenshots folder wherever it is (default location, moved by OneDrive, or moved by me), so that it works without setup.
 2. As a user, I want to add and remove watched folders (e.g., Game Bar's captures folder), so that screenshots from other tools are included.
 3. As a user, I want every new PNG/JPG/BMP screenshot indexed within a few seconds of being saved, so that I can find it right away.
-4. As a user, I want my existing screenshots indexed once in the background, so that my 5,856 old screenshots are searchable.
+4. As a user, I want my existing screenshots indexed once in the background, so that years of old screenshots are searchable.
 5. As a user, I want to see indexing progress ("1,234 / 5,856"), so that I know when old screenshots are searchable.
 6. As a user, I want screenshots taken while Lakta was closed to be indexed the next time it starts, so that nothing is missed.
 7. As a user, I want screenshots I deleted to disappear from search, so that results never point to missing files.
 8. As a user, I want a renamed or moved screenshot to keep its tags and app clue, so that organizing files doesn't lose information.
-9. As a user, I want OneDrive cloud-only files skipped, and indexed later if they become local, so that indexing never uses my internet quota.
+9. As a user, I want cloud-only files (OneDrive or other providers) skipped, and indexed later if they become local, so that indexing never uses my internet quota.
 10. As a user, I want a half-written file to be retried instead of failing, so that screenshots being saved at that moment still get indexed.
 11. As a user, I want videos and non-image files ignored, so that the index stays clean.
-12. As a user, I want text read in both Arabic and English for every screenshot, so that mixed-language screenshots are fully searchable.
+12. As a user, I want text read in every OCR language I've enabled (for example Arabic and English) for every screenshot, so that mixed-language screenshots are fully searchable.
 13. As a user, I want large screenshots (4K, ultrawide) read correctly, so that big monitors aren't a blind spot.
 
 ### App clue
@@ -138,6 +173,17 @@ A small Windows tray app that:
 49. As a user, I want to exclude folders and remove individual screenshots from the index (without deleting the file), so that sensitive screenshots aren't searchable.
 50. As a user, I want a "clear the whole index" option, so that I can wipe everything Lakta stored.
 51. As a user, I want Lakta to never connect to the internet, so that my screenshot text never leaves my PC.
+
+### Any PC, any user
+
+52. As a user whose Windows has different OCR languages installed (French, Japanese, only English…), I want Lakta to use what's installed and let me choose, so that it works for my languages.
+53. As a user with no OCR language for my script, I want Lakta to still search names, app clues and tags, and tell me how to install the OCR language, so that it's useful anyway.
+54. As a non-Arabic speaker, I want the interface in English (or my language when translated), following my Windows display language, so that the app feels native.
+55. As a user on a low-memory PC, I want to turn off "Keep search window ready", so that Lakta uses less RAM.
+56. As a Windows 10 user, I want Lakta to tell me inside the app, on first run, that Win+Shift+S snips aren't saved as files there and what to use instead, so that I'm not confused when they don't show up.
+57. As a new user, I want to download an installer from GitHub Releases, with a clear note about the SmartScreen warning, so that I don't need to build from source and don't think it's a virus.
+58. As a contributor, I want to add a UI translation, OCR normalization rules, date words or private-browsing markers by editing one well-marked place, so that supporting my language is easy.
+59. As a contributor, I want the tests to run on any Windows machine with `cargo test`, without anyone's personal screenshots, so that I can work on Lakta safely.
 
 ## Implementation Decisions
 
@@ -204,9 +250,9 @@ One function, applied both when indexing and when searching:
 - **Cloud-only check:** a file with the recall-on-data-access, recall-on-open or offline attribute is marked `skipped_cloud` without being read. Reconciliation re-checks these.
 - **Half-written files:** retry with backoff until the size stops changing and the file opens, up to a limit, then mark `failed`. Failed files are retried on the next startup.
 - **Moves and renames:** a new file whose content hash matches a record whose file has disappeared takes over that record, keeping its tags, app clue and OCR text, with no new OCR pass. Deletions remove the record after reconciliation confirms the file is gone.
-- **Hashing cost:** the content hash is computed once, when a file is first seen. Reconciliation compares path, size and modified time, and hashes only new or changed files, so startup never re-reads all 5,856 images.
-- **Attribute-only changes are ignored.** OneDrive pinning and sync touch file attributes; these never trigger a new OCR pass. The one exception: a `skipped_cloud` file that has become local gets indexed.
-- **OCR:** run one pass per installed language (`ar-SA`, `en-US`) and store both. Scale images down to the engine's maximum dimension when they're larger.
+- **Hashing cost:** the content hash is computed once, when a file is first seen. Reconciliation compares path, size and modified time, and hashes only new or changed files, so startup never re-reads thousands of images.
+- **Attribute-only changes are ignored.** OneDrive (and other cloud providers) pinning and sync touch file attributes; these never trigger a new OCR pass. The one exception: a `skipped_cloud` file that has become local gets indexed.
+- **OCR:** run one pass per enabled OCR language (see "OCR languages" above; on the author's PC that's `ar-SA` and `en-US`) and store each result. Scale images down to the engine's maximum dimension when they're larger.
 - **Priority:** live screenshots go ahead of the backlog. Backlog workers run at low priority, and the worker count comes from the benchmark in the first ticket.
 - **Pausing:** pause while "in game" and when paused from the tray. A screenshot taken during a game gets its record, app clue and thumbnail right away; its OCR waits until the game ends.
 
@@ -215,19 +261,22 @@ One function, applied both when indexing and when searching:
 - **Foreground tracking:** a `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` listener keeps the last foreground window that is *not* on an ignore list: the Snipping Tool and its screen-clipping overlay, Game Bar, the Windows shell, and Lakta itself. It reads only the exe name (via a limited query) and the window title, never game memory.
 - **Attaching the clue:** a screenshot that appears while Lakta is running gets the clue recorded at the moment the file was created. Screenshots found during reconciliation have no clue.
 - **Private windows:** the title is dropped when it contains a private-browsing marker (InPrivate, Incognito, Private Browsing, and Brave's equivalent).
-- **What counts as "in game":** the foreground app covers its whole monitor, or the notification state reports D3D fullscreen or busy; and it isn't a known browser or media player. In Settings, I can mark any app as "game" or "not a game" to override this.
+- **What counts as "in game":** the foreground app covers its whole monitor, or the notification state reports D3D fullscreen or busy; and it isn't a known browser or media player. In Settings, the user can mark any app as "game" or "not a game" to override this.
 - **Game sessions:** a session starts when a game is first in front and ends when its process exits. Screenshots taken during the session are linked to it. When the session ends with at least one screenshot, the tag-review window opens.
 
 ### In-game hint and quick tag
 
 - **The hint:** a native top-most window that never activates, lets clicks pass through and has no taskbar entry. It shows for 3 seconds, only when "in game". On by default, toggled in Settings. It can't appear over true exclusive fullscreen, which is accepted.
-- **Quick tag:** there is no second hotkey. While "in game", if a screenshot was taken in the last 60 seconds, the Lakta hotkey opens a small tag box for that screenshot instead of search, with a "search instead" option. It takes focus only because I pressed the hotkey.
+- **Quick tag:** there is no second hotkey. While "in game", if a screenshot was taken in the last 60 seconds, the Lakta hotkey opens a small tag box for that screenshot instead of search, with a "search instead" option. It takes focus only because the user pressed the hotkey.
 
 ### Hotkey
 
 - **One global hotkey,** default `Win+Shift+F` ("find"), configurable.
 - **Why a Win-key combo:** a global hotkey overrides that combo in every app. Everyday apps use Ctrl/Alt/Shift combos (`Ctrl+Shift+T` reopens a closed browser tab, `Ctrl+Shift+Space` shows code hints in VS Code), but almost never the Win key.
-- **Checked on this PC:** `Win+Shift+F` registers successfully. `Win+Alt+F`, `Win+Alt+T`, `Win+Shift+A` and `Win+Shift+Space` are already taken; `Win+Shift+Space` switches the keyboard language, which matters for Arabic/English typing.
+  - **Why not `Alt+Shift+…`:** `Alt+Shift` is Windows' default keyboard-language switch, which bilingual users press all the time, and VS Code uses several `Alt+Shift` combos (format document, copy line).
+  - **Why not `Ctrl+Alt+…`:** on many keyboard layouts `Ctrl+Alt` acts as AltGr and types characters.
+  - **Known risk:** Microsoft's docs say Win-key shortcuts are reserved for Windows, and Windows has taken over combos before (Win+C). Popular tools, including Microsoft's own PowerToys (Win+Shift+T, Win+Shift+C), still register Win+Shift combos. If a future Windows update takes `Win+Shift+F`, registration fails and Lakta asks the user to pick another (below).
+- **Checked on the author's PC (Windows 11):** `Win+Shift+F` registers successfully. `Win+Alt+F`, `Win+Alt+T`, `Win+Shift+A` and `Win+Shift+Space` are already taken by Windows; `Win+Shift+Space` switches the keyboard language. Other PCs can differ (other Windows versions, PowerToys, vendor tools), which is why the hotkey is checked at runtime on every PC.
 - **Clash detection:** registering only catches clashes with other *global* hotkeys, not shortcuts inside apps (`Ctrl+Shift+T` "registers" fine and would still break the browser). So:
   - If registration fails at startup, Lakta shows a tray notice and opens Settings to pick another combo.
   - The hotkey picker warns when a combo has no Win key.
@@ -259,13 +308,17 @@ One function, applied both when indexing and when searching:
 - **TDD throughout:** write a failing test, make it pass, then refactor.
 - **One seam:** almost every test drives the **core engine API** with fake ports (text recognizer, file probe, clock) and an in-memory SQLite database. Tests check behavior you can observe through the API, like "after this file appears, searching `فاتورة` returns it", never internal tables or function calls.
 - **Tested through the engine:** normalization (through search results), query parsing and date filters, short and long term matching, ranking order, the cloud-only skip, retries for half-written files, move/rename keeping tags, deletion, reconciliation after downtime, app-clue attachment including the Snipping Tool ignore list and private-window title dropping, the game session start/end and its review trigger, pausing while in game, tag suggestions, and remove-from-index.
-- **Windows integration tests** (run on this PC, separate from the fast suite): real Windows OCR on fixture images (an English UI screenshot, an Arabic chat screenshot, a mixed Arabic/English one); real cloud-attribute detection when a OneDrive cloud-only file is available; the known-folder lookup returning the OneDrive Screenshots path.
+- **Windows integration tests** (run on any Windows PC and in CI, separate from the fast suite):
+  - Real Windows OCR on fixture images made for the repo (an English UI-style image, an Arabic chat-style image, a mixed one). Tests for a language are skipped, with a clear message, when that OCR language isn't installed.
+  - The known-folder lookup returns an existing Screenshots path.
+  - Cloud-attribute detection runs only where a cloud-only file is available (manual on the author's PC).
+- **Never committed:** no personal screenshots and no OCR text from them, ever. The local benchmark reads the author's own folder and outputs only aggregate numbers.
 - **Manual checklist** for things that can't be automated cheaply: global hotkeys, pasting from the clipboard into Discord and WhatsApp, the in-game hint over a borderless game, tray behavior, autostart, and the memory targets.
 - **Prior art:** none; this is a new project.
 
 ## Out of Scope
 
-AI/visual search, video files, clipboard capture, sync or cloud features, editing, an installer, auto-update, multi-user support, and support for anything other than Windows 11 x64.
+AI/visual search, video files, clipboard capture (a v2 candidate, mainly for Windows 10), sync or cloud features, editing, auto-update, code signing, ARM64 builds, a portable `.exe`, and Windows versions older than Windows 10 22H2.
 
 ## Further Notes
 
@@ -277,13 +330,19 @@ AI/visual search, video files, clipboard capture, sync or cloud features, editin
 - Autostart on by default.
 - The tag review opening on game *exit*, not alt-tab. Valorant stays running between matches, so one review may cover several matches.
 - Plain HTML/JS with no framework.
-- Keeping the search window hidden in memory (about 100 MB) instead of rebuilding it each time.
+- Keeping the search window hidden in memory (about 100 MB) instead of rebuilding it each time, with a setting to turn that off.
+- MIT OR Apache-2.0 license.
+- Windows 11 first and Windows 10 22H2 supported, x64 only. The Windows 10 snip gap is explained in the app rather than fixed in v1.
+- An installer only, no portable `.exe`, in v1.
+- Default OCR languages: the Windows display languages plus English.
+- English and Arabic UI at launch.
 
 ### Left to the builder
 
-Crate choices (folder watcher, SQLite binding, image/thumbnail library), the thumbnail format and size, exact retry and backoff timings, the backlog worker count (from the benchmark), how Game Bar's captures folder is located, multi-monitor details of fullscreen detection, the known browser/media-player list, and file layout.
+Crate choices (folder watcher, SQLite binding, image/thumbnail library), the thumbnail format and size, exact retry and backoff timings, the default backlog worker count (from the benchmark, scaled to the PC's CPU cores), how Game Bar's captures folder is located, multi-monitor details of fullscreen detection, the known browser/media-player list, the translation file format, and file layout.
 
 ### Open risks
 
-- Windows OCR accuracy on stylized game fonts and small Arabic text. Ticket 1 measures it on real screenshots.
-- Whether Vanguard minds a top-most overlay window. That's why the hint can be turned off.
+- Windows OCR accuracy on stylized game fonts and small Arabic text. Ticket 1 measures it on the author's real screenshots, locally.
+- Whether Vanguard or other anti-cheats mind a top-most overlay window. That's why the hint can be turned off.
+- GitHub's Windows CI runners may lack some OCR languages. Language-specific OCR tests skip cleanly there.
