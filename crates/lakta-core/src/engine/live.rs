@@ -38,7 +38,8 @@ const RETRY_BACKOFF_MS: [i64; 5] = [250, 500, 1000, 2000, 4000];
 pub struct FileStat {
     /// Size in bytes.
     pub size: u64,
-    /// Last-modified time, in Unix seconds.
+    /// Last-modified time, in Unix milliseconds (so a same-size rewrite
+    /// within one second still looks different).
     pub modified: i64,
     /// Windows attribute bits (`FILE_ATTRIBUTE_*`).
     pub attributes: u32,
@@ -303,7 +304,12 @@ impl<R: TextRecognizer> Engine<R> {
             return Ok(false);
         }
 
-        match self.read_and_store(&task.path, stat.size, stat.modified, stat.modified) {
+        match self.read_and_store(
+            &task.path,
+            stat.size,
+            stat.modified,
+            stat.modified.div_euclid(1000),
+        ) {
             Ok(()) => outcomes.push(Outcome::Indexed(task.path)),
             Err(EngineError::Recognize { message, .. }) => {
                 if let Retry::Later(delay) = self.fail(&mut task, &message, &stat, outcomes)? {
@@ -383,12 +389,17 @@ impl<R: TextRecognizer> Engine<R> {
         let id: i64 = self.db.query_row(
             "INSERT INTO screenshot
                      (path, text, words, width, height, captured_at, size, modified, status)
-                 VALUES (?1, '', '[]', 0, 0, ?2, ?3, ?2, 'failed')
+                 VALUES (?1, '', '[]', 0, 0, ?4, ?3, ?2, 'failed')
              ON CONFLICT (path) DO UPDATE SET
-                 text = '', words = '[]', width = 0, height = 0, captured_at = ?2,
+                 text = '', words = '[]', width = 0, height = 0, captured_at = ?4,
                  size = ?3, modified = ?2, status = 'failed'
              RETURNING id",
-            params![path.to_string_lossy(), stat.modified, stat.size as i64],
+            params![
+                path.to_string_lossy(),
+                stat.modified,
+                stat.size as i64,
+                stat.modified.div_euclid(1000)
+            ],
             |row| row.get(0),
         )?;
         self.delete_search_rows(id)

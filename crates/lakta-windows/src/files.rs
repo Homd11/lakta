@@ -4,8 +4,13 @@
 
 use std::path::Path;
 
-use windows::Win32::Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES};
-use windows::core::HSTRING;
+use lakta_core::engine::{FileProbe, FileStat};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+use windows::Win32::Storage::FileSystem::{
+    GetFileAttributesExW, GetFileAttributesW, GetFileExInfoStandard, INVALID_FILE_ATTRIBUTES,
+    WIN32_FILE_ATTRIBUTE_DATA,
+};
+use windows::core::{HRESULT, HSTRING};
 
 use crate::Result;
 
@@ -20,31 +25,45 @@ pub fn attributes(path: &Path) -> Result<u32> {
     Ok(attributes)
 }
 
-/// The real file probe: looks at files without opening them, so a
-/// cloud-only file is never downloaded.
+/// The real file probe. One `GetFileAttributesExW` call per file: it needs
+/// no file handle, so a cloud-only file is never touched, let alone
+/// downloaded (opening a `RECALL_ON_OPEN` file would fetch part of it).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WindowsFiles;
 
-impl lakta_core::engine::FileProbe for WindowsFiles {
-    fn stat(
-        &self,
-        path: &Path,
-    ) -> std::result::Result<Option<lakta_core::engine::FileStat>, String> {
-        let metadata = match std::fs::metadata(path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.to_string()),
+impl FileProbe for WindowsFiles {
+    fn stat(&self, path: &Path) -> std::result::Result<Option<FileStat>, String> {
+        let wide = HSTRING::from(extended_length(path).as_os_str());
+        let mut data = WIN32_FILE_ATTRIBUTE_DATA::default();
+        // SAFETY: `wide` is NUL-terminated, and `data` is a valid, writable
+        // WIN32_FILE_ATTRIBUTE_DATA, which is what GetFileExInfoStandard fills.
+        let result = unsafe {
+            GetFileAttributesExW(
+                &wide,
+                GetFileExInfoStandard,
+                std::ptr::from_mut(&mut data).cast(),
+            )
         };
-        let modified = metadata
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |since| since.as_secs() as i64);
-        let attributes = attributes(path).map_err(|error| error.to_string())?;
-        Ok(Some(lakta_core::engine::FileStat {
-            size: metadata.len(),
-            modified,
-            attributes,
+        if let Err(error) = result {
+            // Only "no such file or folder" means deleted. Anything else
+            // (access denied, a network drive that isn't answering) says
+            // nothing about whether the file exists.
+            let missing = [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND]
+                .iter()
+                .any(|code| error.code() == HRESULT::from_win32(code.0));
+            return if missing {
+                Ok(None)
+            } else {
+                Err(error.to_string())
+            };
+        }
+        Ok(Some(FileStat {
+            size: (u64::from(data.nFileSizeHigh) << 32) | u64::from(data.nFileSizeLow),
+            modified: filetime_to_unix_millis(
+                data.ftLastWriteTime.dwHighDateTime,
+                data.ftLastWriteTime.dwLowDateTime,
+            ),
+            attributes: data.dwFileAttributes,
         }))
     }
 
@@ -55,5 +74,75 @@ impl lakta_core::engine::FileProbe for WindowsFiles {
             .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
             .map(|entry| entry.path())
             .collect())
+    }
+}
+
+/// Windows file times count 100 ns ticks since 1601-01-01.
+fn filetime_to_unix_millis(high: u32, low: u32) -> i64 {
+    const MILLIS_1601_TO_1970: i64 = 11_644_473_600_000;
+    let ticks = (i64::from(high) << 32) | i64::from(low);
+    ticks / 10_000 - MILLIS_1601_TO_1970
+}
+
+/// Paths near or over MAX_PATH only work with the `\?\` prefix; shorter
+/// ones are left alone, because the prefix turns off Windows' path
+/// clean-up (`..`, `/`).
+fn extended_length(path: &Path) -> std::path::PathBuf {
+    const LIMIT: usize = 240; // MAX_PATH (260) minus room for a file name
+    let text = path.as_os_str().to_string_lossy();
+    if text.len() < LIMIT || text.starts_with(r"\\?\") {
+        return path.to_owned();
+    }
+    let bytes = text.as_bytes();
+    if let Some(unc) = text.strip_prefix(r"\\") {
+        std::path::PathBuf::from(format!(r"\\?\UNC\{unc}"))
+    } else if bytes.get(1) == Some(&b':') && bytes.get(2) == Some(&b'\\') {
+        std::path::PathBuf::from(format!(r"\\?\{text}"))
+    } else {
+        // Relative paths can't take the prefix.
+        path.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_paths_are_left_alone() {
+        let path = Path::new(r"C:\Shots\a.png");
+
+        assert_eq!(extended_length(path), path);
+    }
+
+    #[test]
+    fn long_paths_get_the_extended_prefix() {
+        let long = format!(r"C:\{}\a.png", "x".repeat(250));
+
+        assert_eq!(
+            extended_length(Path::new(&long)),
+            Path::new(&format!(r"\\?\{long}"))
+        );
+    }
+
+    #[test]
+    fn long_network_paths_get_the_unc_prefix() {
+        let long = format!(r"\\server\share\{}\a.png", "x".repeat(250));
+
+        assert_eq!(
+            extended_length(Path::new(&long)),
+            Path::new(&format!(r"\\?\UNC\server\share\{}\a.png", "x".repeat(250)))
+        );
+    }
+
+    #[test]
+    fn file_times_convert_to_unix_milliseconds() {
+        // 2026-11-28 15:00:00.250 UTC = 1_795_878_000_250 ms since 1970.
+        let ticks = (1_795_878_000_250_i64 + 11_644_473_600_000) * 10_000;
+
+        assert_eq!(
+            filetime_to_unix_millis((ticks >> 32) as u32, ticks as u32),
+            1_795_878_000_250
+        );
     }
 }

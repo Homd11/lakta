@@ -89,7 +89,7 @@ const MAX_RESULTS: i64 = 200;
 
 /// Bumped whenever the schema changes. An older index is rebuilt from
 /// scratch: it's a cache of the screenshots, which re-indexing restores.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA: &str = "
     CREATE TABLE screenshot (
@@ -101,7 +101,8 @@ const SCHEMA: &str = "
         height      INTEGER NOT NULL,
         -- When the screenshot was taken, in Unix seconds.
         captured_at INTEGER NOT NULL,
-        -- What the file looked like when it was read: if size and modified
+        -- What the file looked like when it was read (modified in Unix
+        -- milliseconds): if size and modified
         -- time still match, the file hasn't changed and isn't read again.
         size        INTEGER NOT NULL DEFAULT 0,
         modified    INTEGER NOT NULL DEFAULT 0,
@@ -172,7 +173,7 @@ impl<R: TextRecognizer> Engine<R> {
             .stat(path)
             .ok()
             .flatten()
-            .map_or((0, captured_at), |stat| (stat.size, stat.modified));
+            .map_or((0, captured_at * 1000), |stat| (stat.size, stat.modified));
         self.read_and_store(path, size, modified, captured_at)
     }
 
@@ -915,10 +916,16 @@ mod tests {
     }
 
     impl FakeDisk {
+        /// A file last modified at `modified` Unix seconds.
         fn put(&self, path: &str, size: u64, modified: i64) {
+            self.put_ms(path, size, modified * 1000);
+        }
+
+        /// A file last modified at `modified_ms` Unix milliseconds.
+        fn put_ms(&self, path: &str, size: u64, modified_ms: i64) {
             let stat = FileStat {
                 size,
-                modified,
+                modified: modified_ms,
                 attributes: ATTR_ARCHIVE,
             };
             self.files.borrow_mut().insert(PathBuf::from(path), stat);
@@ -1409,6 +1416,22 @@ mod tests {
 
         assert!(live.run_for(5000).is_empty());
         assert_eq!(live.ocr_calls(), 1);
+    }
+
+    #[test]
+    fn a_same_size_rewrite_within_the_same_second_is_read_again() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put_ms(BILL, 4000, T0 * 1000 + 100);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        live.run_for(5000);
+
+        live.disk.put_ms(BILL, 4000, T0 * 1000 + 700);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+
+        assert_eq!(only(live.run_for(5000)), vec![indexed(BILL)]);
+        assert_eq!(live.ocr_calls(), 2);
+        let hits = live.engine.search("invoice").unwrap();
+        assert_eq!(hits[0].captured_at, T0, "captured_at stays in seconds");
     }
 
     #[test]

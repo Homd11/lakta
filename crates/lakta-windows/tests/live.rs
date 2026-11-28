@@ -20,7 +20,7 @@ fn the_probe_reports_size_time_and_attributes_of_a_file() {
     let path = dir.join("shot.png");
     std::fs::write(&path, b"12345").unwrap();
 
-    let stat = WindowsFiles.stat(&path).unwrap();
+    let stat = WindowsFiles.stat(&path).unwrap().unwrap();
 
     assert_eq!(stat.size, 5);
     let now = std::time::SystemTime::now()
@@ -28,7 +28,7 @@ fn the_probe_reports_size_time_and_attributes_of_a_file() {
         .unwrap()
         .as_secs() as i64;
     assert!(
-        (stat.modified - now).abs() < 60,
+        (stat.modified / 1000 - now).abs() < 60,
         "modified {}",
         stat.modified
     );
@@ -39,7 +39,7 @@ fn the_probe_reports_size_time_and_attributes_of_a_file() {
 fn the_probe_says_a_missing_file_is_missing() {
     let dir = common::temp_dir("probe-missing");
 
-    assert!(WindowsFiles.stat(&dir.join("nope.png")).is_none());
+    assert_eq!(WindowsFiles.stat(&dir.join("nope.png")), Ok(None));
 }
 
 #[test]
@@ -215,4 +215,47 @@ fn a_removed_folder_stops_delivering_events() {
     std::fs::write(&path, b"x").unwrap();
 
     assert!(wait_for(&watcher, 1, |event| is_about(event, &path)).is_none());
+}
+
+#[test]
+fn the_probe_says_a_file_in_a_missing_folder_is_missing() {
+    let dir = common::temp_dir("probe-missing-folder");
+
+    assert_eq!(WindowsFiles.stat(&dir.join("gone").join("a.png")), Ok(None));
+}
+
+#[test]
+fn the_probe_handles_paths_longer_than_260_characters() {
+    let dir = common::temp_dir("probe-long");
+    let mut deep = dir.clone();
+    while deep.as_os_str().len() < 300 {
+        deep.push("a-fairly-long-folder-name-to-pad-the-path");
+    }
+    // std adds the `\?\` prefix itself when creating the file.
+    std::fs::create_dir_all(&deep).unwrap();
+    let path = deep.join("shot.png");
+    std::fs::write(&path, b"12345").unwrap();
+    assert!(path.as_os_str().len() > 260);
+
+    let stat = WindowsFiles.stat(&path).unwrap();
+
+    assert_eq!(
+        stat.map(|s| s.size),
+        Some(5),
+        "long path must not look deleted"
+    );
+}
+
+#[test]
+fn the_probe_reports_the_modified_time_in_milliseconds() {
+    let dir = common::temp_dir("probe-millis");
+    let path = dir.join("shot.png");
+    let file = std::fs::File::create(&path).unwrap();
+    let wanted = std::time::UNIX_EPOCH + Duration::from_millis(1_795_870_800_250);
+    file.set_modified(wanted).unwrap();
+    drop(file);
+
+    let stat = WindowsFiles.stat(&path).unwrap().unwrap();
+
+    assert_eq!(stat.modified, 1_795_870_800_250);
 }
