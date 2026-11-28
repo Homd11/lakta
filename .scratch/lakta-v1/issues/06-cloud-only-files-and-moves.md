@@ -9,10 +9,10 @@
 
 **Status:** ready-for-agent
 
-- [ ] A cloud-only file is skipped, and the fake probe confirms its bytes were never read.
-- [ ] A cloud-only file that becomes local gets indexed.
-- [ ] A rename or move keeps the tags, app clue and OCR text, with no new OCR call.
-- [ ] Startup reconciliation doesn't re-hash files whose path, size and modified time haven't changed.
+- [x] A cloud-only file is skipped, and the fake probe confirms its bytes were never read.
+- [x] A cloud-only file that becomes local gets indexed.
+- [x] A rename or move keeps the tags, app clue and OCR text, with no new OCR call.
+- [x] Startup reconciliation doesn't re-hash files whose path, size and modified time haven't changed.
 
 ## Notes from the ticket 04–05 reviews (prerequisites)
 

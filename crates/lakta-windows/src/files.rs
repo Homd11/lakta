@@ -77,6 +77,16 @@ impl FileProbe for WindowsFiles {
             .map(|entry| entry.path())
             .collect())
     }
+
+    fn content_hash(&self, path: &Path) -> std::result::Result<String, String> {
+        let file = std::fs::File::open(extended_length(path)).map_err(|error| error.to_string())?;
+        // Streamed, so a large file is never held in memory whole.
+        let mut hasher = blake3::Hasher::new();
+        hasher
+            .update_reader(file)
+            .map_err(|error| error.to_string())?;
+        Ok(hasher.finalize().to_hex().to_string())
+    }
 }
 
 /// Windows file times count 100 ns ticks since 1601-01-01.

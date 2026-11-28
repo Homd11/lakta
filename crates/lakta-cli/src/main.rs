@@ -550,6 +550,8 @@ fn report(outcome: &Outcome) {
     match outcome {
         Outcome::Indexed(path) => println!("indexed: {}", name(path)),
         Outcome::Removed(path) => println!("removed: {}", name(path)),
+        Outcome::Moved { from, to } => println!("moved: {} -> {}", name(from), name(to)),
+        Outcome::SkippedCloud(path) => println!("skipped (cloud-only): {}", name(path)),
         Outcome::Failed { path, message } => {
             println!("failed:  {} ({message})", name(path));
         }

@@ -376,3 +376,22 @@ fn a_temp_dir_is_removed_when_dropped() {
 
     assert!(!path.exists(), "{} was left behind", path.display());
 }
+
+#[test]
+fn the_same_bytes_hash_the_same_and_different_bytes_differ() {
+    let dir = common::temp_dir("probe-hash");
+    let (a, copy, other) = (dir.join("a.png"), dir.join("copy.png"), dir.join("b.png"));
+    // Bigger than the streaming buffer, so a bug in chunking would show.
+    let bytes: Vec<u8> = (0..300_000_u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&a, &bytes).unwrap();
+    std::fs::write(&copy, &bytes).unwrap();
+    let mut changed = bytes.clone();
+    changed[299_999] ^= 1;
+    std::fs::write(&other, &changed).unwrap();
+
+    let hash = |path: &Path| WindowsFiles.content_hash(path).unwrap();
+
+    assert_eq!(hash(&a), hash(&copy));
+    assert_ne!(hash(&a), hash(&other));
+    assert!(WindowsFiles.content_hash(&dir.join("missing.png")).is_err());
+}
