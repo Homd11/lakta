@@ -124,17 +124,17 @@ mod tests {
 
 /// The folders to watch: only `explicit` ones if the user gave any;
 /// otherwise the Screenshots folder, plus Game Bar's `Captures` folder
-/// inside Videos when it exists. Duplicates (ignoring case) are dropped.
+/// when it exists. Duplicates (ignoring case) are dropped.
 pub fn watch_folders(
     explicit: &[PathBuf],
     screenshots: &Path,
-    videos: Option<&Path>,
+    captures: Option<&Path>,
     is_dir: impl Fn(&Path) -> bool,
 ) -> Vec<PathBuf> {
     let mut wanted: Vec<PathBuf> = if explicit.is_empty() {
         let mut defaults = vec![screenshots.to_owned()];
         // Only if it exists: most PCs never record a game clip.
-        defaults.extend(videos.map(|v| v.join("Captures")).filter(|c| is_dir(c)));
+        defaults.extend(captures.filter(|c| is_dir(c)).map(Path::to_owned));
         defaults
     } else {
         explicit.to_vec()
@@ -153,6 +153,10 @@ pub fn watch_folders(
 mod watch_folder_tests {
     use super::*;
 
+    fn captures() -> Option<&'static Path> {
+        Some(Path::new(r"D:\Clips\Captures"))
+    }
+
     fn exists(path: &Path) -> bool {
         path.ends_with("Captures")
     }
@@ -162,7 +166,7 @@ mod watch_folder_tests {
         let folders = watch_folders(
             &[],
             Path::new(r"C:\Pictures\Screenshots"),
-            Some(Path::new(r"C:\Videos")),
+            captures(),
             exists,
         );
 
@@ -170,7 +174,7 @@ mod watch_folder_tests {
             folders,
             vec![
                 PathBuf::from(r"C:\Pictures\Screenshots"),
-                PathBuf::from(r"C:\Videos\Captures"),
+                PathBuf::from(r"D:\Clips\Captures"),
             ]
         );
     }
@@ -180,7 +184,7 @@ mod watch_folder_tests {
         let folders = watch_folders(
             &[],
             Path::new(r"C:\Pictures\Screenshots"),
-            Some(Path::new(r"C:\Videos")),
+            captures(),
             |_| false,
         );
 
@@ -199,7 +203,7 @@ mod watch_folder_tests {
         let folders = watch_folders(
             &[PathBuf::from(r"D:\Mine"), PathBuf::from(r"d:\mine")],
             Path::new(r"C:\Shots"),
-            Some(Path::new(r"C:\Videos")),
+            captures(),
             exists,
         );
 

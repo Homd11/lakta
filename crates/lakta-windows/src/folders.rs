@@ -46,3 +46,14 @@ fn known_folder(id: &GUID, flags: KNOWN_FOLDER_FLAG) -> Result<PathBuf> {
 pub fn videos() -> Result<PathBuf> {
     known_folder(&FOLDERID_Videos, KF_FLAG_DONT_VERIFY)
 }
+
+/// `FOLDERID_Captures`: not in the `windows` crate's generated list.
+const FOLDERID_CAPTURES: GUID = GUID::from_u128(0xEDC0FE71_98D8_4F4A_B920_C8DC133CB165);
+
+/// Game Bar's captures folder. Windows registers it as its own known
+/// folder (normally `Videos\Captures`); where that lookup fails, falls back
+/// to `Captures` inside the Videos folder.
+pub fn captures() -> Result<PathBuf> {
+    known_folder(&FOLDERID_CAPTURES, KF_FLAG_DONT_VERIFY)
+        .or_else(|_| Ok(videos()?.join("Captures")))
+}

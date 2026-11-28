@@ -310,3 +310,15 @@ fn a_watched_folder_that_is_deleted_and_recreated_is_watched_again() {
         "events must flow after recreating the folder"
     );
 }
+
+#[test]
+fn captures_folder_is_an_absolute_path() {
+    let path = folders::captures().unwrap();
+
+    assert!(path.is_absolute(), "got {}", path.display());
+    assert!(
+        path.ends_with("Captures") || path.is_dir(),
+        "{}",
+        path.display()
+    );
+}

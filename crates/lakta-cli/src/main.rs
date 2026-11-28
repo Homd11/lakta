@@ -438,8 +438,8 @@ fn run(folders: Vec<PathBuf>, db: Option<PathBuf>) -> Result<()> {
         .map(|folder| std::path::absolute(folder).with_context(|| folder.display().to_string()))
         .collect::<Result<Vec<_>>>()?;
     let screenshots = folders::screenshots().context("finding your Screenshots folder")?;
-    let videos = folders::videos().ok();
-    let folders = watch_folders(&explicit, &screenshots, videos.as_deref(), |path| {
+    let captures = folders::captures().ok();
+    let folders = watch_folders(&explicit, &screenshots, captures.as_deref(), |path| {
         path.is_dir()
     });
 
