@@ -278,7 +278,7 @@ fn wait_for_event_in(folders: &WatchedFolders, seconds: u64, path: &Path) -> boo
 fn a_missing_folder_is_picked_up_once_it_exists() {
     let root = common::temp_dir("keep-missing");
     let later = root.join("later");
-    let mut folders = WatchedFolders::start(&[later.to_path_buf()]).unwrap();
+    let mut folders = WatchedFolders::start(std::slice::from_ref(&later)).unwrap();
     assert_eq!(folders.missing(), std::slice::from_ref(&later));
     assert!(folders.check().is_empty(), "still missing");
 
@@ -295,7 +295,7 @@ fn a_watched_folder_that_is_deleted_and_recreated_is_watched_again() {
     let root = common::temp_dir("keep-recreated");
     let shots = root.join("Screenshots");
     std::fs::create_dir(&shots).unwrap();
-    let mut folders = WatchedFolders::start(&[shots.to_path_buf()]).unwrap();
+    let mut folders = WatchedFolders::start(std::slice::from_ref(&shots)).unwrap();
     assert!(folders.check().is_empty());
 
     std::fs::remove_dir_all(&shots).unwrap();
@@ -344,7 +344,7 @@ fn a_folder_recreated_between_two_checks_is_watched_again() {
     let root = common::temp_dir("keep-quick");
     let shots = root.join("w");
     std::fs::create_dir(&shots).unwrap();
-    let mut folders = WatchedFolders::start(&[shots.to_path_buf()]).unwrap();
+    let mut folders = WatchedFolders::start(std::slice::from_ref(&shots)).unwrap();
     assert!(folders.check().is_empty());
 
     // Deleted and back within one check interval: `is_dir` never saw it gone.

@@ -192,7 +192,7 @@ mod watch_folder_tests {
     }
 
     #[test]
-    fn without_a_videos_folder_only_screenshots_are_watched() {
+    fn without_a_captures_folder_only_screenshots_are_watched() {
         let folders = watch_folders(&[], Path::new(r"C:\Shots"), None, exists);
 
         assert_eq!(folders, vec![PathBuf::from(r"C:\Shots")]);

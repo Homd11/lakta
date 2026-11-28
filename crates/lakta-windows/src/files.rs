@@ -95,6 +95,8 @@ fn extended_length(path: &Path) -> std::path::PathBuf {
     if text.len() < LIMIT || text.starts_with(r"\\?\") {
         return path.to_owned();
     }
+    // The prefix switches off Windows' clean-up, so `/` must be spelled `\`.
+    let text = text.replace('/', "\\");
     let bytes = text.as_bytes();
     if let Some(unc) = text.strip_prefix(r"\\") {
         std::path::PathBuf::from(format!(r"\\?\UNC\{unc}"))
@@ -146,6 +148,16 @@ mod tests {
         let path = Path::new(r"C:\Shots\a.png");
 
         assert_eq!(extended_length(path), path);
+    }
+
+    #[test]
+    fn forward_slashes_become_backslashes_under_the_extended_prefix() {
+        let long = format!("C:/Shots/{}/a.png", "x".repeat(250));
+
+        assert_eq!(
+            extended_length(Path::new(&long)),
+            Path::new(&format!(r"\\?\C:\Shots\{}\a.png", "x".repeat(250)))
+        );
     }
 
     #[test]
