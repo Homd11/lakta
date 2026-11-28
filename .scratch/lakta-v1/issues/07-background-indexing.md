@@ -26,6 +26,9 @@
   3. The engine stores the result after re-checking the file's size and modified time.
   4. Keep the existing behaviour tests green.
 - **Probe errors** (`FileProbe::stat` returning `Err`) are currently dropped until the next reconcile or event. Retry them with backoff, and report them.
+- **Removals wait for the whole index queue (from ticket 06).** A removal runs only when no index task is queued, so moves made while Lakta was off are detected first. During a long first-run backlog, a screenshot deleted meanwhile stays searchable until the backlog drains. When the worker pool lands:
+  - Let live removals run after their 3 s grace delay, regardless of the backlog.
+  - Keep only removals found by reconcile waiting for the backlog.
 - **Revisit performance at about 10,000 files:**
   - `process_due` clones every due key on each call.
   - `reconcile` is O(folders × rows).
