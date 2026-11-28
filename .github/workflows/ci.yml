@@ -2,7 +2,15 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -26,7 +34,8 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      # OCR tests skip when a language isn't installed on the runner, and the
-      # hotkey tests skip when CI is set (GitHub sets it automatically).
+      # OCR tests skip when a language isn't installed on the runner. The
+      # global-hotkey tests return early when CI is set (GitHub sets it
+      # automatically); cargo hides their skip message for passing tests.
       - name: Test
         run: cargo test --workspace
