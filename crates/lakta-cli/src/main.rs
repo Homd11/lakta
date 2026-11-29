@@ -13,12 +13,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use lakta_core::bench::{ImageResult, Shape, classify_shape, per_language};
+use lakta_core::bench::{ImageResult, Shape, classify_shape, count_different, per_language};
 use lakta_core::engine::Clock;
-use lakta_core::engine::{Engine, Outcome};
+use lakta_core::engine::{Engine, Outcome, thousands};
 use lakta_core::files::{count_folder, is_cloud_only, is_indexable_image, watch_folders};
 use lakta_core::lang::default_ocr_languages;
 use lakta_core::ocr_merge::{EngineOutput, Word, merge};
+use lakta_core::pool::{WorkerPool, default_workers, pump};
 use lakta_core::query::civil_from_days;
 use lakta_core::sample::sample;
 use lakta_core::winver::{snipping_tool_saves_files, windows_product_name};
@@ -85,6 +86,9 @@ enum Command {
         /// Database file. Defaults to Lakta's data folder.
         #[arg(long)]
         db: Option<PathBuf>,
+        /// OCR worker threads. Defaults to half your CPU cores, at most 4.
+        #[arg(long)]
+        workers: Option<usize>,
     },
     /// Search indexed screenshots.
     Search {
@@ -101,7 +105,11 @@ fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Doctor => doctor(),
         Command::Index { folder, limit, db } => index(folder, limit, db),
-        Command::Run { folders, db } => run(folders, db),
+        Command::Run {
+            folders,
+            db,
+            workers,
+        } => run(folders, db, workers),
         Command::Search { query, db } => search(&query.join(" "), db),
         Command::Bench {
             folder,
@@ -212,7 +220,7 @@ struct Pass {
     image: usize,
     result: ImageResult,
     size: Option<(u32, u32)>,
-    /// Raw text and words, kept only for `--show-text`.
+    /// Raw text and words: printed for `--show-text`, and merged to compare runs.
     text: Option<(String, Vec<Word>)>,
 }
 
@@ -253,12 +261,15 @@ fn bench(options: BenchOptions) -> Result<()> {
     let languages = Arc::new(languages);
     let mut throughput: Vec<(usize, Duration)> = Vec::new();
     let mut first_run: Option<Vec<Pass>> = None;
+    // The merged text of every image in each run, to compare worker counts.
+    let mut merged_runs: Vec<(usize, Vec<Option<String>>)> = Vec::new();
 
     for &workers in &options.worker_counts {
         let workers = workers.max(1);
         let started = Instant::now();
-        let passes = run_passes(&picked, &languages, workers, options.show_text)?;
+        let passes = run_passes(&picked, &languages, workers)?;
         throughput.push((workers, started.elapsed()));
+        merged_runs.push((workers, merged_texts(&passes, picked.len(), &languages)));
         if first_run.is_none() {
             first_run = Some(passes);
         }
@@ -294,6 +305,23 @@ fn bench(options: BenchOptions) -> Result<()> {
     for (workers, elapsed) in &throughput {
         let per_second = picked.len() as f64 / elapsed.as_secs_f64();
         println!("  {workers} worker(s): {per_second:>5.1} images/s");
+    }
+
+    // Windows OCR once dropped a letter when many engines started at the
+    // same moment, so check that parallel runs read what a single worker
+    // reads. Counts only; never the text.
+    if let Some((base_workers, base)) = merged_runs.first() {
+        println!();
+        println!(
+            "Parallel quality check (images whose merged text differs from {base_workers} worker(s)):"
+        );
+        for (workers, texts) in merged_runs.iter().skip(1) {
+            println!(
+                "  {workers} worker(s): {} of {} images differ",
+                count_different(base, texts),
+                picked.len()
+            );
+        }
     }
 
     let max = ocr::max_image_dimension()?;
@@ -432,7 +460,7 @@ const RUN_TICK: Duration = Duration::from_millis(100);
 const FOLDER_CHECK: Duration = Duration::from_secs(5);
 
 /// Watches folders and keeps the index current until Ctrl+C.
-fn run(folders: Vec<PathBuf>, db: Option<PathBuf>) -> Result<()> {
+fn run(folders: Vec<PathBuf>, db: Option<PathBuf>, workers: Option<usize>) -> Result<()> {
     let explicit = folders
         .iter()
         .map(|folder| std::path::absolute(folder).with_context(|| folder.display().to_string()))
@@ -449,9 +477,18 @@ fn run(folders: Vec<PathBuf>, db: Option<PathBuf>) -> Result<()> {
         bail!("no OCR language installed on this PC");
     }
     let db = database_path(db)?;
-    let engine = Engine::open(&db, WindowsRecognizer::new(&languages)?, WindowsClock)
+    // The engine only decides and stores; the OCR runs on the workers.
+    let engine = Engine::open(&db, WindowsRecognizer::new(&[])?, WindowsClock)
         .with_context(|| format!("opening {}", db.display()))?
         .with_probe(WindowsFiles);
+    let workers = workers.unwrap_or_else(|| {
+        default_workers(std::thread::available_parallelism().map_or(1, usize::from))
+    });
+    let worker_languages = languages.clone();
+    let pool = WorkerPool::start(workers, move || {
+        ocr::background_recognizer(&worker_languages)
+    })
+    .map_err(|message| anyhow::anyhow!("starting the OCR workers: {message}"))?;
 
     // Folders that don't exist yet (a new PC's Screenshots folder appears
     // with the first snip) are watched once they show up. Windows doesn't
@@ -474,10 +511,12 @@ fn run(folders: Vec<PathBuf>, db: Option<PathBuf>) -> Result<()> {
     for folder in folders.watched() {
         println!("Watching {} ({})", folder.display(), languages.join(", "));
     }
-    println!("Press Ctrl+C to stop.");
+    println!("{} OCR worker(s). Press Ctrl+C to stop.", pool.workers());
 
     let mut busy = false;
     let mut last_folder_check = Instant::now();
+    let mut backlog_started: Option<Instant> = None;
+    let mut last_progress = Instant::now();
     loop {
         // After reading a file, check for events without waiting: the
         // startup backlog shouldn't make new screenshots wait.
@@ -533,11 +572,45 @@ fn run(folders: Vec<PathBuf>, db: Option<PathBuf>) -> Result<()> {
             }
         }
 
-        let outcomes = engine.process_due()?;
-        busy = !outcomes.is_empty();
+        let outcomes = pump(&engine, &pool, PUMP_WAIT)?;
+        let status = engine.status();
+        busy = status.in_flight > 0 || !outcomes.is_empty();
         for outcome in &outcomes {
             report(outcome);
         }
+
+        if status.backlog_done < status.backlog_total {
+            if backlog_started.is_none() {
+                backlog_started = Some(Instant::now());
+                last_progress = Instant::now();
+            }
+            if last_progress.elapsed() >= PROGRESS_EVERY {
+                last_progress = Instant::now();
+                println!("{}", status.backlog_line());
+            }
+        } else if let Some(started) = backlog_started.take() {
+            println!(
+                "backlog done: {} files in {}",
+                thousands(status.backlog_total),
+                elapsed_text(started.elapsed())
+            );
+        }
+    }
+}
+
+/// How long `run` waits for an OCR result when workers are busy.
+const PUMP_WAIT: Duration = Duration::from_millis(50);
+
+/// How often `run` prints backlog progress.
+const PROGRESS_EVERY: Duration = Duration::from_secs(10);
+
+/// A duration as `1 h 02 min`, `3 min 07 s` or `42 s`.
+fn elapsed_text(elapsed: Duration) -> String {
+    let secs = elapsed.as_secs();
+    match (secs / 3600, secs / 60 % 60, secs % 60) {
+        (0, 0, s) => format!("{s} s"),
+        (0, m, s) => format!("{m} min {s:02} s"),
+        (h, m, _) => format!("{h} h {m:02} min"),
     }
 }
 
@@ -582,25 +655,50 @@ fn search(query: &str, db: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+/// The merged text of each image in one run, or `None` if a language failed
+/// on it.
+fn merged_texts(passes: &[Pass], images: usize, languages: &[String]) -> Vec<Option<String>> {
+    (0..images)
+        .map(|image| {
+            let mut outputs = Vec::new();
+            for language in languages {
+                let pass = passes
+                    .iter()
+                    .find(|pass| pass.image == image && &pass.result.language == language)?;
+                let (_, words) = pass.text.clone()?;
+                outputs.push(EngineOutput {
+                    language: language.clone(),
+                    words,
+                });
+            }
+            Some(merge(&outputs).text())
+        })
+        .collect()
+}
+
 /// Runs every language over every image with `workers` threads.
 fn run_passes(
     images: &Arc<Vec<PathBuf>>,
     languages: &Arc<Vec<String>>,
     workers: usize,
-    keep_text: bool,
 ) -> Result<Vec<Pass>> {
     let next = Arc::new(AtomicUsize::new(0));
     let passes = Arc::new(Mutex::new(Vec::new()));
 
-    let handles: Vec<_> = (0..workers)
-        .map(|_| {
+    // Workers start one at a time, as in `lakta run`: each has its engines
+    // before the next begins.
+    let mut handles = Vec::new();
+    for _ in 0..workers {
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+        {
             let (images, languages) = (Arc::clone(images), Arc::clone(languages));
             let (next, passes) = (Arc::clone(&next), Arc::clone(&passes));
-            std::thread::spawn(move || -> Result<()> {
+            handles.push(std::thread::spawn(move || -> Result<()> {
                 let engines = languages
                     .iter()
                     .map(|tag| ocr::Ocr::new(tag).map(|engine| (tag.clone(), engine)))
                     .collect::<std::result::Result<Vec<_>, _>>()?;
+                let _ = ready_tx.send(());
                 loop {
                     let image = next.fetch_add(1, Ordering::Relaxed);
                     let Some(path) = images.get(image) else {
@@ -620,7 +718,7 @@ fn run_passes(
                                     failed: false,
                                 },
                                 size: Some((output.width, output.height)),
-                                text: keep_text.then_some((output.text, output.words)),
+                                text: Some((output.text, output.words)),
                             },
                             Err(_) => Pass {
                                 image,
@@ -640,9 +738,11 @@ fn run_passes(
                             .push(pass);
                     }
                 }
-            })
-        })
-        .collect();
+            }));
+        }
+        // Returns at once if the worker failed to start (its sender is gone).
+        let _ = ready_rx.recv();
+    }
 
     for handle in handles {
         handle

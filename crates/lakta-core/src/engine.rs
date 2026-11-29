@@ -16,7 +16,7 @@ use crate::query::{Query, parse};
 
 mod live;
 
-pub use live::{FileProbe, FileStat, Job, JobResult, Next, Outcome, Status};
+pub use live::{FileProbe, FileStat, Job, JobResult, Next, Outcome, Status, thousands};
 
 /// What one OCR language recognized in one image.
 #[derive(Debug, Clone, PartialEq)]
@@ -2185,6 +2185,17 @@ mod tests {
             "{:?}",
             job_paths(&next)
         );
+    }
+
+    #[test]
+    fn the_progress_line_groups_thousands() {
+        let status = Status {
+            backlog_done: 1234,
+            backlog_total: 5857,
+            ..Status::default()
+        };
+        assert_eq!(status.backlog_line(), "backlog: 1,234 / 5,857");
+        assert_eq!(Status::default().backlog_line(), "backlog: 0 / 0");
     }
 
     #[test]

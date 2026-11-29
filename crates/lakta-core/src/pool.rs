@@ -2,7 +2,7 @@
 //! images on their own threads, and results come back to the engine's thread
 //! to be stored. Only jobs and results cross threads; the engine does not.
 
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -104,10 +104,7 @@ impl WorkerPool {
 
     /// A finished job, if one is back within `wait`.
     pub fn recv_timeout(&self, wait: Duration) -> Option<JobResult> {
-        match self.results.recv_timeout(wait) {
-            Ok(result) => Some(result),
-            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => None,
-        }
+        self.results.recv_timeout(wait).ok()
     }
 }
 

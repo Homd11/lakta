@@ -28,6 +28,12 @@ pub struct LanguageReport {
     pub timings: Option<TimingSummary>,
 }
 
+/// How many images have different merged text in two runs (`None` is an
+/// image that couldn't be read). Aggregate only: never returns the text.
+pub fn count_different(a: &[Option<String>], b: &[Option<String>]) -> usize {
+    a.iter().zip(b).filter(|(a, b)| a != b).count()
+}
+
 /// Groups results by language, in the order languages first appear.
 pub fn per_language(results: &[ImageResult]) -> Vec<LanguageReport> {
     let mut languages: Vec<&str> = Vec::new();
@@ -87,6 +93,23 @@ pub fn classify_shape(width: u32, height: u32, max_dimension: u32) -> Shape {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_images_whose_text_differs_between_two_runs() {
+        let one = [Some("Invoice 12".to_owned()), None, Some("a".to_owned())];
+        let four = [Some("Invoic 12".to_owned()), None, Some("a".to_owned())];
+
+        assert_eq!(count_different(&one, &four), 1);
+        assert_eq!(count_different(&one, &one), 0);
+    }
+
+    #[test]
+    fn an_image_read_in_one_run_only_counts_as_different() {
+        let one = [Some("a".to_owned())];
+        let other = [None];
+
+        assert_eq!(count_different(&one, &other), 1);
+    }
 
     fn result(language: &str, ms: u64, text_chars: usize, failed: bool) -> ImageResult {
         ImageResult {

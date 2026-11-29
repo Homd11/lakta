@@ -161,6 +161,30 @@ pub struct Status {
     pub in_flight: usize,
 }
 
+impl Status {
+    /// The progress line for a running backlog, e.g. `backlog: 1,234 / 5,857`.
+    pub fn backlog_line(&self) -> String {
+        format!(
+            "backlog: {} / {}",
+            thousands(self.backlog_done),
+            thousands(self.backlog_total)
+        )
+    }
+}
+
+/// `1234567` as `1,234,567`.
+pub fn thousands(number: usize) -> String {
+    let digits = number.to_string();
+    let mut out = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Index,
