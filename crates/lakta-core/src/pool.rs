@@ -1,0 +1,208 @@
+//! A pool of OCR workers: the engine hands out jobs, workers read the
+//! images on their own threads, and results come back to the engine's thread
+//! to be stored. Only jobs and results cross threads; the engine does not.
+
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use crate::engine::{Job, JobResult, TextRecognizer};
+
+/// How many OCR workers to run on a PC with `logical_cores` cores: half the
+/// cores, at least 1 and at most 4. From the ticket 01 benchmark: that is
+/// about 7 minutes for 5,857 screenshots, and leaves most of the CPU free.
+pub fn default_workers(logical_cores: usize) -> usize {
+    (logical_cores / 2).clamp(1, 4)
+}
+
+/// Worker threads reading images for the engine.
+pub struct WorkerPool {
+    jobs: Option<Sender<Job>>,
+    results: Receiver<JobResult>,
+    handles: Vec<JoinHandle<()>>,
+    workers: usize,
+}
+
+impl WorkerPool {
+    /// Starts `workers` threads (at least one). Each calls `make_recognizer`
+    /// once, on its own thread, and reuses what it returns for every image:
+    /// one OCR engine per language per worker, never one per image.
+    ///
+    /// The workers are started one at a time, each ready before the next
+    /// begins: Windows OCR occasionally misreads when many engines start at
+    /// the same moment. Fails with the first worker's error.
+    pub fn start<R, F>(workers: usize, make_recognizer: F) -> Result<Self, String>
+    where
+        R: TextRecognizer,
+        F: Fn() -> Result<R, String> + Send + Sync + 'static,
+    {
+        let workers = workers.max(1);
+        let (job_tx, job_rx) = mpsc::channel::<Job>();
+        let (result_tx, results) = mpsc::channel::<JobResult>();
+        let job_rx = Arc::new(Mutex::new(job_rx));
+        let make = Arc::new(make_recognizer);
+
+        // Dropping `pool` on an error closes the job channel, so the workers
+        // already started stop and are joined.
+        let mut pool = Self {
+            jobs: Some(job_tx),
+            results,
+            handles: Vec::new(),
+            workers,
+        };
+        for _ in 0..workers {
+            let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+            let (job_rx, result_tx, make) =
+                (Arc::clone(&job_rx), result_tx.clone(), Arc::clone(&make));
+            pool.handles.push(std::thread::spawn(move || {
+                let recognizer = match make() {
+                    Ok(recognizer) => {
+                        let _ = ready_tx.send(Ok(()));
+                        recognizer
+                    }
+                    Err(message) => {
+                        let _ = ready_tx.send(Err(message));
+                        return;
+                    }
+                };
+                loop {
+                    // The lock is held only while waiting for a job, not while
+                    // reading the image.
+                    let next = match job_rx.lock() {
+                        Ok(receiver) => receiver.recv(),
+                        Err(_) => return,
+                    };
+                    let Ok(job) = next else { return };
+                    if result_tx.send(job.run(&recognizer)).is_err() {
+                        return;
+                    }
+                }
+            }));
+            match ready_rx.recv() {
+                Ok(Ok(())) => {}
+                Ok(Err(message)) => return Err(message),
+                Err(_) => return Err("an OCR worker stopped while starting".to_owned()),
+            }
+        }
+        Ok(pool)
+    }
+
+    /// How many workers are running.
+    pub fn workers(&self) -> usize {
+        self.workers
+    }
+
+    /// Hands a job to the first free worker.
+    pub fn submit(&self, job: Job) {
+        if let Some(jobs) = &self.jobs {
+            // Only fails if every worker has died; `recv_timeout` then
+            // reports it, and the job is never answered.
+            let _ = jobs.send(job);
+        }
+    }
+
+    /// A finished job, if one is back within `wait`.
+    pub fn recv_timeout(&self, wait: Duration) -> Option<JobResult> {
+        match self.results.recv_timeout(wait) {
+            Ok(result) => Some(result),
+            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => None,
+        }
+    }
+}
+
+impl Drop for WorkerPool {
+    fn drop(&mut self) {
+        // Closing the job channel ends each worker's loop after its current image.
+        self.jobs = None;
+        for handle in self.handles.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use super::*;
+    use crate::engine::{Job, Recognized, TextRecognizer};
+
+    struct CountingOcr {
+        languages: Vec<String>,
+    }
+
+    impl TextRecognizer for CountingOcr {
+        fn languages(&self) -> &[String] {
+            &self.languages
+        }
+
+        fn recognize(
+            &self,
+            _path: &std::path::Path,
+            _language: &str,
+        ) -> Result<Recognized, String> {
+            Ok(Recognized {
+                width: 10,
+                height: 10,
+                words: Vec::new(),
+            })
+        }
+    }
+
+    fn job(name: &str) -> Job {
+        Job {
+            path: PathBuf::from(name),
+            size: 1,
+            modified: 1,
+            hash: None,
+        }
+    }
+
+    #[test]
+    fn the_default_worker_count_is_half_the_cores_between_one_and_four() {
+        let counts: Vec<usize> = [0, 1, 2, 3, 4, 8, 12, 64]
+            .into_iter()
+            .map(default_workers)
+            .collect();
+        assert_eq!(counts, [1, 1, 1, 1, 2, 4, 4, 4]);
+    }
+
+    #[test]
+    fn each_worker_builds_its_recognizer_once_and_reuses_it() {
+        let built = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&built);
+        let pool = WorkerPool::start(3, move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok(CountingOcr {
+                languages: vec!["en-US".to_owned(), "ar-SA".to_owned()],
+            })
+        })
+        .unwrap();
+        // The pool is only handed back once every worker is ready.
+        assert_eq!(built.load(Ordering::SeqCst), 3);
+
+        for i in 0..12 {
+            pool.submit(job(&format!("img{i}.png")));
+        }
+        let mut done = 0;
+        while done < 12 {
+            let finished = pool.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(finished.result.is_ok());
+            done += 1;
+        }
+
+        assert_eq!(built.load(Ordering::SeqCst), 3, "not rebuilt per image");
+        assert_eq!(pool.workers(), 3);
+    }
+
+    #[test]
+    fn a_worker_that_cannot_start_fails_the_pool() {
+        let result = WorkerPool::start(2, || -> Result<CountingOcr, String> {
+            Err("no OCR language".to_owned())
+        });
+        assert_eq!(result.err().as_deref(), Some("no OCR language"));
+    }
+}

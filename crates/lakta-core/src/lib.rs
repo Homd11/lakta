@@ -9,6 +9,7 @@ pub mod files;
 pub mod lang;
 pub mod normalize;
 pub mod ocr_merge;
+pub mod pool;
 pub mod query;
 pub mod sample;
 pub mod script;

@@ -117,7 +117,7 @@ pub struct Job {
     /// only stored if the file still looks like this.
     pub size: u64,
     pub modified: i64,
-    pub(super) hash: Option<String>,
+    pub(crate) hash: Option<String>,
 }
 
 impl Job {
