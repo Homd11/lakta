@@ -141,7 +141,10 @@ fn offsets_in_january_and_july_are_real_time_zone_offsets() {
     for time in [1_736_942_400, 1_752_580_800] {
         let offset = system::WindowsClock.utc_offset_at(time);
 
-        assert!((-12 * 3600..=14 * 3600).contains(&offset), "offset {offset}");
+        assert!(
+            (-12 * 3600..=14 * 3600).contains(&offset),
+            "offset {offset}"
+        );
         assert_eq!(offset % 900, 0, "offset {offset}");
     }
 }

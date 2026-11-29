@@ -300,10 +300,7 @@ mod tests {
 
     #[test]
     fn repeated_terms_are_kept_once() {
-        assert_eq!(
-            parse("error ERROR", now(), fixed).long_terms,
-            vec!["error"]
-        );
+        assert_eq!(parse("error ERROR", now(), fixed).long_terms, vec!["error"]);
     }
 
     #[test]

@@ -286,14 +286,28 @@ impl<R: TextRecognizer> Engine<R> {
 
     /// Screenshots matching what the user typed, best first.
     ///
-    /// Every term must match: terms of 3+ characters anywhere (trigrams),
+    /// Every term must match: terms of 3+ characters (English ones at the
+    /// start of a word, others anywhere),
     /// shorter ones as whole words. Date words filter by when the
     /// screenshot was taken. An empty query lists recent screenshots.
     pub fn search(&self, text: &str) -> Result<Vec<Hit>> {
         let query = parse(text, self.clock.now(), |t| self.clock.utc_offset_at(t));
         let ranked = !query.long_terms.is_empty();
 
-        let mut sql = String::from("SELECT s.path, s.text, s.captured_at ");
+        // Latin terms must start a word; the trigram index can't say, so the
+        // candidates are filtered here, before the cap.
+        let filtered = query.long_terms.iter().any(|term| is_word_start_term(term));
+        let mut sql = String::from("SELECT s.path, s.text, s.captured_at");
+        if filtered {
+            sql.push_str(
+                ", search_index.name || char(10) || search_index.folder || char(10)
+                 || search_index.body || char(10) || search_index.app || char(10)
+                 || search_index.title || char(10) || search_index.tags",
+            );
+        } else {
+            sql.push_str(", ''");
+        }
+        sql.push(' ');
         let mut values: Vec<Value> = Vec::new();
         if ranked {
             sql.push_str(
@@ -321,8 +335,10 @@ impl<R: TextRecognizer> Engine<R> {
         } else {
             sql.push_str(" ORDER BY s.captured_at DESC");
         }
-        sql.push_str(" LIMIT ?");
-        values.push(MAX_RESULTS.into());
+        if !filtered {
+            sql.push_str(" LIMIT ?");
+            values.push(MAX_RESULTS.into());
+        }
 
         let mut statement = self.db.prepare(&sql)?;
         let rows = statement.query_map(params_from_iter(values), |row| {
@@ -330,12 +346,19 @@ impl<R: TextRecognizer> Engine<R> {
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
             ))
         })?;
 
         let mut hits = Vec::new();
         for row in rows {
-            let (path, text, captured_at) = row?;
+            let (path, text, captured_at, fields) = row?;
+            if filtered && !starts_words(&fields, &query.long_terms) {
+                continue;
+            }
+            if hits.len() as i64 >= MAX_RESULTS {
+                break;
+            }
             let (snippet, highlights) = match matching_line(&text, &query) {
                 Some((line, highlights)) => (Some(line), highlights),
                 None => (None, Vec::new()),
@@ -387,10 +410,15 @@ fn matching_line(text: &str, query: &Query) -> Option<(String, Vec<(usize, usize
         let chars: Vec<char> = normalized.chars().collect();
         let mut found: Vec<(usize, usize)> = Vec::new();
         for term in &query.long_terms {
-            found.extend(occurrences(&chars, term, false));
+            let boundary = if is_word_start_term(term) {
+                Boundary::WordStart
+            } else {
+                Boundary::Anywhere
+            };
+            found.extend(occurrences(&chars, term, boundary));
         }
         for term in &query.short_terms {
-            found.extend(occurrences(&chars, term, true));
+            found.extend(occurrences(&chars, term, Boundary::WholeWord));
         }
         if found.is_empty() {
             continue;
@@ -414,9 +442,37 @@ fn matching_line(text: &str, query: &Query) -> Option<(String, Vec<(usize, usize
     None
 }
 
-/// Where `term` occurs in `chars`, as character ranges; with `whole_word`,
-/// only where it isn't part of a longer word.
-fn occurrences(chars: &[char], term: &str, whole_word: bool) -> Vec<(usize, usize)> {
+/// Where a term has to sit in a word to count as a match.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Boundary {
+    /// Anywhere: Arabic words take attached prefixes (`ال`, `و`, `ب`), and
+    /// digits can be part of a longer code.
+    Anywhere,
+    /// At the start of a word: English has no such prefixes, and "play"
+    /// shouldn't find "display".
+    WordStart,
+    /// Exactly a whole word.
+    WholeWord,
+}
+
+/// Whether `term` has Latin letters, so it must start a word.
+fn is_word_start_term(term: &str) -> bool {
+    term.chars()
+        .any(|c| c.is_ascii_alphabetic() || ('\u{00C0}'..='\u{024F}').contains(&c))
+}
+
+/// Whether every Latin-letter term starts a word somewhere in `fields`
+/// (normalized searchable text, one field per line).
+fn starts_words(fields: &str, terms: &[String]) -> bool {
+    let chars: Vec<char> = fields.chars().collect();
+    terms
+        .iter()
+        .filter(|term| is_word_start_term(term))
+        .all(|term| !occurrences(&chars, term, Boundary::WordStart).is_empty())
+}
+
+/// Where `term` occurs in `chars`, as character ranges, under `boundary`.
+fn occurrences(chars: &[char], term: &str, boundary: Boundary) -> Vec<(usize, usize)> {
     let term: Vec<char> = term.chars().collect();
     if term.is_empty() || term.len() > chars.len() {
         return Vec::new();
@@ -425,9 +481,13 @@ fn occurrences(chars: &[char], term: &str, whole_word: bool) -> Vec<(usize, usiz
         .filter(|&start| chars[start..start + term.len()] == term[..])
         .filter(|&start| {
             let end = start + term.len();
-            !whole_word
-                || ((start == 0 || !chars[start - 1].is_alphanumeric())
-                    && (end == chars.len() || !chars[end].is_alphanumeric()))
+            let starts_word = start == 0 || !chars[start - 1].is_alphanumeric();
+            let ends_word = end == chars.len() || !chars[end].is_alphanumeric();
+            match boundary {
+                Boundary::Anywhere => true,
+                Boundary::WordStart => starts_word,
+                Boundary::WholeWord => starts_word && ends_word,
+            }
         })
         .map(|start| (start, start + term.len()))
         .collect()
@@ -818,6 +878,89 @@ mod tests {
         let engine = engine_with(&refs);
 
         assert_eq!(engine.search("common").unwrap().len(), 200);
+    }
+
+    #[test]
+    fn an_english_term_matches_at_the_start_of_a_word() {
+        let engine = engine_with(&[
+            (r"C:\s\a.png", "PlayStation 5", NOW),
+            (r"C:\s\b.png", "the players", NOW),
+            (r"C:\s\c.png", "Display settings", NOW),
+            (r"C:\s\d.png", "now displaying", NOW),
+        ]);
+
+        let mut found = paths(&engine.search("play").unwrap());
+        found.sort();
+
+        assert_eq!(found, vec![r"C:\s\a.png", r"C:\s\b.png"]);
+    }
+
+    #[test]
+    fn an_english_term_matches_after_a_non_letter() {
+        let engine = engine_with(&[(r"C:\s\a.png", "open-play_mode", NOW)]);
+
+        assert_eq!(paths(&engine.search("play").unwrap()).len(), 1);
+    }
+
+    #[test]
+    fn arabic_and_digit_terms_still_match_inside_words() {
+        let engine = engine_with(&[
+            (r"C:\s\a.png", "الفاتورة", NOW),
+            (r"C:\s\b.png", "INV4512", NOW),
+        ]);
+
+        assert_eq!(
+            paths(&engine.search("فاتورة").unwrap()),
+            vec![r"C:\s\a.png"]
+        );
+        assert_eq!(paths(&engine.search("4512").unwrap()), vec![r"C:\s\b.png"]);
+    }
+
+    #[test]
+    fn a_word_start_term_combines_with_a_date_word() {
+        let engine = engine_with(&[
+            (r"C:\s\new.png", "PlayStation", NOW - HOUR),
+            (r"C:\s\old.png", "PlayStation", NOW - 48 * HOUR),
+            (r"C:\s\new2.png", "display", NOW - HOUR),
+        ]);
+
+        assert_eq!(
+            paths(&engine.search("play today").unwrap()),
+            vec![r"C:\s\new.png"]
+        );
+    }
+
+    #[test]
+    fn the_snippet_skips_lines_where_the_term_is_inside_a_word() {
+        let engine = engine_with(&[(r"C:\s\a.png", "display mode\nPlayStation 5", NOW)]);
+
+        let hit = &engine.search("play").unwrap()[0];
+
+        assert_eq!(hit.snippet.as_deref(), Some("PlayStation 5"));
+        assert_eq!(hit.highlights, vec![(0, 4)]);
+    }
+
+    #[test]
+    fn filtering_happens_before_the_result_cap() {
+        // 150 newer "display" screenshots must not crowd out the 100 real ones.
+        let mut screenshots: Vec<(String, &str, i64)> = Vec::new();
+        for i in 0..150 {
+            screenshots.push((format!(r"C:\s\d{i}.png"), "display", NOW - i64::from(i)));
+        }
+        for i in 0..100 {
+            screenshots.push((
+                format!(r"C:\s\p{i}.png"),
+                "playing",
+                NOW - 1000 - i64::from(i),
+            ));
+        }
+        let refs: Vec<(&str, &str, i64)> = screenshots
+            .iter()
+            .map(|(path, text, time)| (path.as_str(), *text, *time))
+            .collect();
+        let engine = engine_with(&refs);
+
+        assert_eq!(engine.search("play").unwrap().len(), 100);
     }
 
     fn paths(hits: &[Hit]) -> Vec<String> {
