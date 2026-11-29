@@ -16,7 +16,7 @@ use crate::query::{Query, parse};
 
 mod live;
 
-pub use live::{FileProbe, FileStat, Outcome};
+pub use live::{FileProbe, FileStat, Job, JobResult, Next, Outcome, Status};
 
 /// What one OCR language recognized in one image.
 #[derive(Debug, Clone, PartialEq)]
@@ -54,6 +54,39 @@ pub trait Clock {
     }
 }
 
+/// What every enabled OCR language found in one image.
+#[derive(Debug, Clone)]
+pub struct Recognition {
+    /// Original image width and height.
+    pub width: u32,
+    pub height: u32,
+    /// One output per language, in priority order.
+    pub outputs: Vec<EngineOutput>,
+}
+
+/// Runs every language of `recognizer` over `path`. This is the slow part of
+/// indexing, and the only part that needs no database, so workers run it.
+pub fn recognize_all<R: TextRecognizer>(
+    recognizer: &R,
+    path: &Path,
+) -> std::result::Result<Recognition, String> {
+    let mut outputs = Vec::new();
+    let (mut width, mut height) = (0, 0);
+    for language in recognizer.languages() {
+        let recognized = recognizer.recognize(path, language)?;
+        (width, height) = (recognized.width, recognized.height);
+        outputs.push(EngineOutput {
+            language: language.clone(),
+            words: recognized.words,
+        });
+    }
+    Ok(Recognition {
+        width,
+        height,
+        outputs,
+    })
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
     #[error("database error: {0}")]
@@ -87,6 +120,11 @@ pub struct Engine<R> {
     probe: Box<dyn FileProbe>,
     /// Files waiting to be indexed or removed (see `live`).
     queue: RefCell<live::Queue>,
+    /// Files whose OCR has been handed out and not yet completed.
+    in_flight: RefCell<std::collections::HashMap<String, live::Task>>,
+    paused: std::cell::Cell<bool>,
+    /// Backlog files queued since the backlog last drained (see `status`).
+    backlog_total: std::cell::Cell<usize>,
 }
 
 /// Most results a search returns.
@@ -161,6 +199,9 @@ impl<R: TextRecognizer> Engine<R> {
             clock,
             probe: Box::new(live::NoFiles),
             queue: RefCell::default(),
+            in_flight: RefCell::default(),
+            paused: std::cell::Cell::default(),
+            backlog_total: std::cell::Cell::default(),
         })
     }
 
@@ -198,24 +239,33 @@ impl<R: TextRecognizer> Engine<R> {
         captured_at: i64,
         content_hash: Option<&str>,
     ) -> Result<()> {
-        let mut outputs = Vec::new();
-        let (mut width, mut height) = (0, 0);
-        for language in self.recognizer.languages() {
-            let recognized = self
-                .recognizer
-                .recognize(path, language)
-                .map_err(|message| EngineError::Recognize {
-                    path: path.to_owned(),
-                    message,
-                })?;
-            (width, height) = (recognized.width, recognized.height);
-            outputs.push(EngineOutput {
-                language: language.clone(),
-                words: recognized.words,
-            });
-        }
+        let recognition =
+            recognize_all(&self.recognizer, path).map_err(|message| EngineError::Recognize {
+                path: path.to_owned(),
+                message,
+            })?;
+        self.store(
+            path,
+            &recognition,
+            size,
+            modified,
+            captured_at,
+            content_hash,
+        )
+    }
 
-        let merged = merge(&outputs);
+    /// Stores what OCR found in `path` as indexed.
+    fn store(
+        &self,
+        path: &Path,
+        recognition: &Recognition,
+        size: u64,
+        modified: i64,
+        captured_at: i64,
+        content_hash: Option<&str>,
+    ) -> Result<()> {
+        let (width, height) = (recognition.width, recognition.height);
+        let merged = merge(&recognition.outputs);
         let text = merged.text();
         let words = serde_json::to_string(&merged.words().collect::<Vec<_>>())?;
         let (name, folder) = name_and_folder(path);
@@ -1172,6 +1222,12 @@ mod tests {
             self.unreadable.borrow_mut().push(PathBuf::from(path));
         }
 
+        fn make_readable(&self, path: &str) {
+            self.unreadable
+                .borrow_mut()
+                .retain(|p| p != Path::new(path));
+        }
+
         fn make_unlistable(&self, folder: &str) {
             self.unlistable.borrow_mut().push(PathBuf::from(folder));
         }
@@ -1461,12 +1517,11 @@ mod tests {
     }
 
     #[test]
-    fn a_removal_never_runs_while_a_file_is_still_waiting_to_be_indexed() {
+    fn a_startup_removal_never_runs_while_a_file_is_still_waiting_to_be_indexed() {
         let live = live_with_bill();
         live.disk.put(RENAMED, 100, T0 + 10);
-        live.engine.file_changed(Path::new(RENAMED)).unwrap();
         live.disk.delete(BILL);
-        live.engine.file_removed(Path::new(BILL)).unwrap();
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
 
         // The new file keeps growing for well over the grace delay.
         for size in 0..24 {
@@ -2053,6 +2108,230 @@ mod tests {
 
         assert_eq!(outcomes.len(), 6);
         assert_eq!(outcomes[0], indexed(r"C:\Shots\fresh.png"));
+    }
+
+    // ---- Handing out jobs: OCR runs elsewhere, the engine only decides.
+
+    impl Live {
+        /// Asks for up to `n` jobs, one per 250 ms tick, without finishing
+        /// any: like workers that are all busy.
+        fn take_jobs(&self, n: usize, within_ms: i64) -> Vec<Job> {
+            let mut jobs = Vec::new();
+            for _ in 0..=(within_ms / 250) {
+                if let Some(job) = self.engine.next_job().unwrap().job {
+                    jobs.push(job);
+                }
+                if jobs.len() == n {
+                    break;
+                }
+                self.advance(250);
+            }
+            jobs
+        }
+
+        /// What a worker does with a job: run OCR, hand the result back.
+        fn finish(&self, job: Job) -> Vec<Outcome> {
+            let result = job.run(&self.engine.recognizer);
+            self.engine.complete_job(result).unwrap()
+        }
+    }
+
+    fn job_paths(jobs: &[Job]) -> Vec<&Path> {
+        jobs.iter().map(|job| job.path.as_path()).collect()
+    }
+
+    #[test]
+    fn the_backlog_is_handed_out_newest_first() {
+        let live = Live::new(FakeOcr::new(&["en-US"]));
+        live.disk.put(r"C:\Shots\a old.png", 100, T0);
+        live.disk.put(r"C:\Shots\b newest.png", 100, T0 + 200);
+        live.disk.put(r"C:\Shots\c middle.png", 100, T0 + 100);
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+
+        let jobs = live.take_jobs(3, 5000);
+
+        assert_eq!(
+            job_paths(&jobs),
+            [
+                Path::new(r"C:\Shots\b newest.png"),
+                Path::new(r"C:\Shots\c middle.png"),
+                Path::new(r"C:\Shots\a old.png")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_new_file_is_the_next_job_even_with_all_workers_busy_and_a_big_backlog() {
+        let live = Live::new(FakeOcr::new(&["en-US"]));
+        for i in 0..30 {
+            live.disk.put(&format!(r"C:\Shots\old{i:02}.png"), 100, T0);
+        }
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+        let busy = live.take_jobs(2, 5000);
+        assert_eq!(busy.len(), 2);
+
+        // Both workers are occupied when the new screenshot lands.
+        live.disk.put(r"C:\Shots\fresh.png", 100, T0 + 10);
+        live.engine
+            .file_changed(Path::new(r"C:\Shots\fresh.png"))
+            .unwrap();
+        let next = live.take_jobs(3, 5000);
+
+        // Its two looks (250 ms apart) are all it waits for: only one
+        // backlog job can slip in before it.
+        let fresh = Path::new(r"C:\Shots\fresh.png");
+        assert!(
+            job_paths(&next).iter().position(|p| *p == fresh) <= Some(1),
+            "{:?}",
+            job_paths(&next)
+        );
+    }
+
+    #[test]
+    fn the_progress_counts_follow_the_backlog() {
+        let live = Live::new(FakeOcr::new(&["en-US"]));
+        for i in 0..3 {
+            live.disk.put(&format!(r"C:\Shots\old{i}.png"), 100, T0 + i);
+        }
+        assert_eq!(live.engine.status(), Status::default());
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+        assert_eq!(live.engine.status().backlog_total, 3);
+        assert_eq!(live.engine.status().backlog_done, 0);
+
+        let mut jobs = live.take_jobs(2, 5000);
+        let status = live.engine.status();
+        assert_eq!((status.backlog_done, status.in_flight), (0, 2));
+
+        live.finish(jobs.remove(0));
+        let status = live.engine.status();
+        assert_eq!(
+            (status.backlog_done, status.backlog_total, status.in_flight),
+            (1, 3, 1)
+        );
+
+        // A live file is counted apart from the backlog.
+        live.disk.put(r"C:\Shots\fresh.png", 100, T0 + 10);
+        live.engine
+            .file_changed(Path::new(r"C:\Shots\fresh.png"))
+            .unwrap();
+        assert_eq!(live.engine.status().live_pending, 1);
+        assert_eq!(live.engine.status().backlog_total, 3);
+
+        live.finish(jobs.remove(0));
+        for job in live.take_jobs(2, 5000) {
+            live.finish(job);
+        }
+        let status = live.engine.status();
+        assert_eq!(
+            (
+                status.backlog_done,
+                status.backlog_total,
+                status.live_pending
+            ),
+            (3, 3, 0)
+        );
+        assert_eq!(status.in_flight, 0);
+    }
+
+    #[test]
+    fn nothing_is_handed_out_while_paused_and_work_continues_after_resume() {
+        let live = Live::new(FakeOcr::new(&["en-US"]));
+        for i in 0..3 {
+            live.disk.put(&format!(r"C:\Shots\old{i}.png"), 100, T0 + i);
+        }
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+        let first = live.take_jobs(1, 5000);
+        assert_eq!(first.len(), 1);
+
+        live.engine.pause();
+        assert!(live.engine.status().paused);
+        assert!(live.take_jobs(1, 10_000).is_empty());
+        // A job already out may finish, and its result is kept.
+        let outcomes = live.finish(first.into_iter().next().unwrap());
+        assert_eq!(outcomes.len(), 1);
+        assert!(live.take_jobs(1, 10_000).is_empty());
+        assert_eq!(live.ocr_calls(), 1, "only the job handed out before");
+
+        live.engine.resume();
+        assert!(!live.engine.status().paused);
+        let jobs = live.take_jobs(2, 5000);
+        assert_eq!(jobs.len(), 2);
+    }
+
+    #[test]
+    fn a_file_changed_while_its_job_was_out_is_queued_again_not_stored_stale() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 4000, T0);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        let job = live.take_jobs(1, 5000).remove(0);
+
+        // Same size, later modified time; then a different size.
+        live.disk.put(BILL, 4000, T0 + 5);
+        assert!(live.finish(job).is_empty());
+        assert!(live.engine.search("invoice").unwrap().is_empty());
+
+        let job = live.take_jobs(1, 5000).remove(0);
+        live.disk.put(BILL, 4001, T0 + 5);
+        assert!(live.finish(job).is_empty());
+        assert!(live.engine.search("invoice").unwrap().is_empty());
+
+        let job = live.take_jobs(1, 5000).remove(0);
+        assert_eq!(live.finish(job), vec![indexed(BILL)]);
+        assert_eq!(paths(&live.engine.search("invoice").unwrap()), vec![BILL]);
+    }
+
+    #[test]
+    fn a_probe_error_is_retried_then_reported() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 4000, T0);
+        live.disk.make_unreadable(BILL);
+
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        let outcomes = only(live.run_for(60_000));
+
+        assert!(
+            matches!(outcomes.as_slice(), [Outcome::Failed { path, .. }] if path == Path::new(BILL)),
+            "{outcomes:?}"
+        );
+        assert_eq!(live.ocr_calls(), 0);
+    }
+
+    #[test]
+    fn a_probe_error_that_clears_up_is_indexed() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 4000, T0);
+        live.disk.make_unreadable(BILL);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        assert!(live.run_for(1000).is_empty());
+
+        live.disk.make_readable(BILL);
+
+        assert_eq!(only(live.run_for(5000)), vec![indexed(BILL)]);
+    }
+
+    #[test]
+    fn a_live_removal_runs_after_its_grace_delay_despite_a_backlog() {
+        let live = live_with_bill();
+        for i in 0..40 {
+            live.disk
+                .put(&format!(r"C:\Shots\new{i:02}.png"), 100, T0 + 10);
+        }
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+        live.disk.delete(BILL);
+        live.engine.file_removed(Path::new(BILL)).unwrap();
+
+        let outcomes = live.run_for(4000);
+
+        let removal = outcomes
+            .iter()
+            .position(|(_, outcome)| *outcome == removed(BILL))
+            .expect("removed");
+        let indexed_before = outcomes[..removal]
+            .iter()
+            .filter(|(_, outcome)| matches!(outcome, Outcome::Indexed(_)))
+            .count();
+        assert!(outcomes[removal].0 >= 3000, "after the grace delay");
+        assert!(indexed_before < 40, "the backlog was not finished first");
     }
 
     #[test]

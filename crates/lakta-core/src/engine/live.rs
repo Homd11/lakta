@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{OptionalExtension, params};
 
-use super::{Engine, EngineError, Result, TextRecognizer, name_and_folder, normalize};
+use super::{Engine, Result, TextRecognizer, name_and_folder, normalize};
 use crate::files::{is_cloud_only, is_indexable_image};
 
 /// How long to wait between two looks at a new file. A screenshot is a
@@ -100,6 +100,65 @@ pub(super) struct Task {
     /// When it was first queued, in Unix milliseconds.
     started: i64,
     failures: usize,
+    /// The file's modified time at the last probe (0 if unknown): the
+    /// backlog is handed out newest first.
+    modified: i64,
+    /// A removal found by `reconcile`: it waits until nothing is left to
+    /// index, so a file moved while Lakta was off is still seen as moved.
+    held: bool,
+}
+
+/// One image for a worker to read: everything it needs, nothing it doesn't.
+#[derive(Debug, Clone)]
+pub struct Job {
+    /// The image to read.
+    pub path: PathBuf,
+    /// Size and modified time when the job was handed out; the result is
+    /// only stored if the file still looks like this.
+    pub size: u64,
+    pub modified: i64,
+    pub(super) hash: Option<String>,
+}
+
+impl Job {
+    /// The worker's part: reads the image with every language of `recognizer`.
+    pub fn run<R: TextRecognizer>(self, recognizer: &R) -> JobResult {
+        let result = super::recognize_all(recognizer, &self.path);
+        JobResult { job: self, result }
+    }
+}
+
+/// A finished job, to hand back to `Engine::complete_job`.
+#[derive(Debug)]
+pub struct JobResult {
+    /// The job that was run.
+    pub job: Job,
+    /// What OCR found, or why it couldn't read the file.
+    pub result: std::result::Result<super::Recognition, String>,
+}
+
+/// What `Engine::next_job` found: files it dealt with on the way, and
+/// maybe an image that needs OCR.
+#[derive(Debug, Default)]
+pub struct Next {
+    /// Removals, moves and skips done while looking for a job.
+    pub outcomes: Vec<Outcome>,
+    /// The next image for a worker, if one is ready and indexing isn't paused.
+    pub job: Option<Job>,
+}
+
+/// How indexing is going, for progress lines.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Status {
+    /// Startup catch-up files finished and queued in total since the
+    /// backlog last started from empty.
+    pub backlog_done: usize,
+    pub backlog_total: usize,
+    /// New files (not catch-up) waiting or being read.
+    pub live_pending: usize,
+    pub paused: bool,
+    /// Jobs handed out and not yet completed.
+    pub in_flight: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -154,7 +213,7 @@ impl<R: TextRecognizer> Engine<R> {
         }
         match self.probe.stat(path) {
             Ok(Some(_)) => self.queue_change(path, false),
-            Ok(None) => self.queue_removal(path),
+            Ok(None) => self.queue_removal(path, false),
             Err(_) => Ok(()),
         }
     }
@@ -166,6 +225,10 @@ impl<R: TextRecognizer> Engine<R> {
     /// A folder that can't be listed (an unplugged drive) is left alone
     /// rather than treated as empty. This work waits behind live events.
     pub fn reconcile(&self, folders: &[PathBuf]) -> Result<()> {
+        // A new backlog starts its progress count from zero.
+        if self.pending(true) == 0 {
+            self.backlog_total.set(0);
+        }
         for folder in folders {
             let Ok(files) = self.probe.list(folder) else {
                 continue;
@@ -179,69 +242,171 @@ impl<R: TextRecognizer> Engine<R> {
                     .parent()
                     .is_some_and(|parent| folder_key(parent) == wanted);
                 if inside && matches!(self.probe.stat(&path), Ok(None)) {
-                    self.queue_removal(&path)?;
+                    self.queue_removal(&path, true)?;
                 }
             }
         }
         Ok(())
     }
 
-    /// Does the work whose time has come, as the `Clock` tells it.
-    ///
-    /// Live files come before the startup backlog, and at most one file is
-    /// read per call, so the caller can feed in new events between files.
-    /// Returns what happened, for reporting.
-    pub fn process_due(&self) -> Result<Vec<Outcome>> {
-        let now = self.clock.now_millis();
-        // Removals sort last, and below also wait until no file is waiting to
-        // be indexed: a file renamed while Lakta was off is only recognised
-        // once its new name has been looked at, and that must come first.
-        let mut due: Vec<(bool, bool, i64, String)> = self
-            .queue
-            .borrow()
-            .iter()
-            .filter(|(_, task)| task.due <= now)
-            .map(|(key, task)| {
-                (
-                    task.action == Action::Remove,
-                    task.backlog,
-                    task.due,
-                    key.clone(),
-                )
-            })
-            .collect();
-        due.sort();
+    /// Pauses indexing: `next_job` hands out nothing until `resume`. Jobs
+    /// already out may finish, and their results are stored.
+    pub fn pause(&self) {
+        self.paused.set(true);
+    }
 
-        let mut outcomes = Vec::new();
-        for (_, _, _, key) in due {
-            let indexing_pending = self
-                .queue
-                .borrow()
-                .values()
-                .any(|task| task.action == Action::Index);
+    /// Lets indexing continue after `pause`.
+    pub fn resume(&self) {
+        self.paused.set(false);
+    }
+
+    /// How indexing is going.
+    pub fn status(&self) -> Status {
+        let pending = self.pending(true);
+        Status {
+            backlog_done: self.backlog_total.get().saturating_sub(pending),
+            backlog_total: self.backlog_total.get(),
+            live_pending: self.pending(false),
+            paused: self.paused.get(),
+            in_flight: self.in_flight.borrow().len(),
+        }
+    }
+
+    /// Files waiting or being read, from the backlog or not.
+    fn pending(&self, backlog: bool) -> usize {
+        let (queue, in_flight) = (self.queue.borrow(), self.in_flight.borrow());
+        queue
+            .values()
+            .chain(in_flight.values())
+            .filter(|task| task.action == Action::Index && task.backlog == backlog)
+            .count()
+    }
+
+    /// Does everything due that needs no OCR, and hands out the next image
+    /// that does, as the `Clock` tells it.
+    ///
+    /// Live files come before the startup backlog, which is handed out
+    /// newest first. At most one job is handed out per call, so the caller
+    /// can feed in new events between files.
+    pub fn next_job(&self) -> Result<Next> {
+        let now = self.clock.now_millis();
+        let mut next = Next::default();
+        while let Some(key) = self.pick_due(now) {
             let Some(task) = self.queue.borrow_mut().remove(&key) else {
                 continue;
             };
-            if task.action == Action::Remove && indexing_pending {
-                self.queue.borrow_mut().insert(key, task);
-                continue;
-            }
-            let read_a_file = match task.action {
+            match task.action {
                 Action::Remove => {
                     // Look again: the file may have been recreated since the event.
                     let gone = matches!(self.probe.stat(&task.path), Ok(None));
                     if gone && self.remove_record(&task.path)? {
-                        outcomes.push(Outcome::Removed(task.path));
+                        next.outcomes.push(Outcome::Removed(task.path));
                     }
-                    false
                 }
-                Action::Index => self.index_step(task, now, &mut outcomes)?,
-            };
-            if read_a_file {
-                break;
+                Action::Index => {
+                    next.job = self.index_step(task, now, &mut next.outcomes)?;
+                    if next.job.is_some() {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(next)
+    }
+
+    /// The key of the task to look at next, if any is due and allowed to run.
+    fn pick_due(&self, now: i64) -> Option<String> {
+        let queue = self.queue.borrow();
+        let in_flight = self.in_flight.borrow();
+        let indexing_pending =
+            !in_flight.is_empty() || queue.values().any(|task| task.action == Action::Index);
+        queue
+            .iter()
+            .filter(|(key, task)| {
+                task.due <= now
+                    && match task.action {
+                        // A file being read has no second job until it's back.
+                        Action::Index => !self.paused.get() && !in_flight.contains_key(*key),
+                        Action::Remove => !(task.held && indexing_pending),
+                    }
+            })
+            .min_by_key(|(key, task)| {
+                (
+                    // A removal is cheap and allowed to run now: do it first.
+                    task.action != Action::Remove,
+                    task.backlog,
+                    // Newest first among the backlog; others by arrival.
+                    if task.backlog { -task.modified } else { 0 },
+                    task.due,
+                    *key,
+                )
+            })
+            .map(|(key, _)| key.clone())
+    }
+
+    /// Stores what a worker read, after checking the file is still the one
+    /// it read: if it changed meanwhile, the file is queued again instead.
+    pub fn complete_job(&self, finished: JobResult) -> Result<Vec<Outcome>> {
+        let JobResult { job, result } = finished;
+        let file_key = key(&job.path);
+        let Some(mut task) = self.in_flight.borrow_mut().remove(&file_key) else {
+            return Ok(Vec::new());
+        };
+        let now = self.clock.now_millis();
+        let stat = match self.probe.stat(&job.path) {
+            Ok(Some(stat)) if stat.size == job.size && stat.modified == job.modified => stat,
+            _ => {
+                // Changed, gone or unreadable since: what was read may be
+                // stale. Look again from scratch (unless a newer entry for
+                // the file is already waiting, which covers it).
+                let mut queue = self.queue.borrow_mut();
+                if let Some(newer) = queue.get(&file_key) {
+                    if task.backlog && newer.backlog {
+                        self.backlog_total
+                            .set(self.backlog_total.get().saturating_sub(1));
+                    }
+                } else {
+                    task.seen = None;
+                    task.due = now;
+                    queue.insert(file_key, task);
+                }
+                return Ok(Vec::new());
+            }
+        };
+        let mut outcomes = Vec::new();
+        match result {
+            Ok(recognition) => {
+                self.store(
+                    &job.path,
+                    &recognition,
+                    job.size,
+                    job.modified,
+                    job.modified.div_euclid(1000),
+                    job.hash.as_deref(),
+                )?;
+                outcomes.push(Outcome::Indexed(job.path));
+            }
+            Err(message) => {
+                if let Retry::Later(delay) =
+                    self.fail(&mut task, &message, Some(&stat), &mut outcomes)?
+                {
+                    self.requeue(task, now + delay);
+                }
             }
         }
         Ok(outcomes)
+    }
+
+    /// Does the due work one file at a time, reading images itself with the
+    /// engine's own recognizer: the single-threaded way, for callers without
+    /// a worker pool. Returns what happened, for reporting.
+    pub fn process_due(&self) -> Result<Vec<Outcome>> {
+        let mut next = self.next_job()?;
+        if let Some(job) = next.job.take() {
+            let finished = job.run(&self.recognizer);
+            next.outcomes.extend(self.complete_job(finished)?);
+        }
+        Ok(next.outcomes)
     }
 
     fn queue_change(&self, path: &Path, backlog: bool) -> Result<()> {
@@ -249,24 +414,34 @@ impl<R: TextRecognizer> Engine<R> {
             return Ok(());
         }
         let stat = match self.probe.stat(path) {
-            Ok(Some(stat)) => stat,
-            Ok(None) => return self.queue_removal(path),
-            // Can't tell (not "missing"): don't touch the record.
-            Err(_) => return Ok(()),
+            Ok(Some(stat)) => Some(stat),
+            Ok(None) => return self.queue_removal(path, backlog),
+            // Can't tell (not "missing"): queued anyway, so it is retried and
+            // reported; the record is never touched on this evidence.
+            Err(_) => None,
         };
-        // The file is there, so a removal queued earlier is stale.
-        self.cancel_removal(path);
-        // A cloud-only file is queued too (once), so that it gets recorded as
-        // skipped; it is never read.
-        if self.is_up_to_date(path, &stat)? {
-            return Ok(());
+        if let Some(stat) = &stat {
+            // The file is there, so a removal queued earlier is stale.
+            self.cancel_removal(path);
+            // A cloud-only file is queued too (once), so that it gets recorded
+            // as skipped; it is never read.
+            if self.is_up_to_date(path, stat)? {
+                return Ok(());
+            }
         }
+        let modified = stat.map_or(0, |stat| stat.modified);
         let now = self.clock.now_millis();
         let mut queue = self.queue.borrow_mut();
         match queue.get_mut(&key(path)) {
             // Already waiting: keep its history of looks and retries.
-            Some(task) if task.action == Action::Index => task.backlog &= backlog,
+            Some(task) if task.action == Action::Index => {
+                task.backlog &= backlog;
+                task.modified = modified;
+            }
             _ => {
+                if backlog {
+                    self.backlog_total.set(self.backlog_total.get() + 1);
+                }
                 queue.insert(
                     key(path),
                     Task {
@@ -277,6 +452,8 @@ impl<R: TextRecognizer> Engine<R> {
                         seen: None,
                         started: now,
                         failures: 0,
+                        modified,
+                        held: false,
                     },
                 );
             }
@@ -284,28 +461,48 @@ impl<R: TextRecognizer> Engine<R> {
         Ok(())
     }
 
-    fn queue_removal(&self, path: &Path) -> Result<()> {
+    /// Queues the removal of `path`'s record, after a grace delay. `held`
+    /// removals (found by `reconcile`) also wait for indexing to finish.
+    fn queue_removal(&self, path: &Path, held: bool) -> Result<()> {
         if self.stored_status(path)?.is_none() {
             // Nothing indexed: just forget any file waiting to be read.
             self.queue.borrow_mut().remove(&key(path));
             return Ok(());
         }
-        let task = Task {
-            path: path.to_owned(),
-            action: Action::Remove,
-            due: self.clock.now_millis() + REMOVE_GRACE_MS,
-            backlog: false,
-            seen: None,
-            started: self.clock.now_millis(),
-            failures: 0,
-        };
-        self.queue.borrow_mut().insert(key(path), task);
+        let mut queue = self.queue.borrow_mut();
+        // A live removal already waiting isn't made to wait longer.
+        if queue
+            .get(&key(path))
+            .is_some_and(|task| task.action == Action::Remove && !task.held)
+        {
+            return Ok(());
+        }
+        let now = self.clock.now_millis();
+        queue.insert(
+            key(path),
+            Task {
+                path: path.to_owned(),
+                action: Action::Remove,
+                due: now + REMOVE_GRACE_MS,
+                backlog: false,
+                seen: None,
+                started: now,
+                failures: 0,
+                modified: 0,
+                held,
+            },
+        );
         Ok(())
     }
 
-    /// Takes one step with a file waiting to be indexed. Returns whether it
-    /// read the file (the expensive part).
-    fn index_step(&self, mut task: Task, now: i64, outcomes: &mut Vec<Outcome>) -> Result<bool> {
+    /// Takes one step with a file waiting to be indexed. Returns the OCR job
+    /// when the file is ready to be read (the expensive part).
+    fn index_step(
+        &self,
+        mut task: Task,
+        now: i64,
+        outcomes: &mut Vec<Outcome>,
+    ) -> Result<Option<Job>> {
         let stat = match self.probe.stat(&task.path) {
             Ok(Some(stat)) => stat,
             Ok(None) => {
@@ -313,19 +510,25 @@ impl<R: TextRecognizer> Engine<R> {
                 if self.remove_record(&task.path)? {
                     outcomes.push(Outcome::Removed(task.path));
                 }
-                return Ok(false);
+                return Ok(None);
             }
-            // Can't tell: leave the file alone; the next reconcile looks again.
-            Err(_) => return Ok(false),
+            // Can't tell (a sharing violation, a flaky drive): try again
+            // later, and say so if it never clears. The record is left alone.
+            Err(message) => {
+                if let Retry::Later(delay) = self.fail(&mut task, &message, None, outcomes)? {
+                    self.requeue(task, now + delay);
+                }
+                return Ok(None);
+            }
         };
         if self.is_up_to_date(&task.path, &stat)? {
-            return Ok(false);
+            return Ok(None);
         }
         if is_cloud_only(stat.attributes) {
             // Record it, but never open it: that would download it.
             self.mark_skipped_cloud(&task.path, &stat)?;
             outcomes.push(Outcome::SkippedCloud(task.path));
-            return Ok(false);
+            return Ok(None);
         }
 
         let looks = (stat.size, stat.modified);
@@ -342,12 +545,12 @@ impl<R: TextRecognizer> Engine<R> {
                     path: task.path,
                     message: "the file kept changing".to_owned(),
                 });
-                return Ok(false);
+                return Ok(None);
             }
 
             task.seen = Some(looks);
             self.requeue(task, now + STABLE_INTERVAL_MS);
-            return Ok(false);
+            return Ok(None);
         }
 
         // Hashed once per file version, here and nowhere else: a file that
@@ -355,10 +558,12 @@ impl<R: TextRecognizer> Engine<R> {
         let hash = match self.probe.content_hash(&task.path) {
             Ok(hash) => hash,
             Err(message) => {
-                if let Retry::Later(delay) = self.fail(&mut task, &message, &stat, outcomes)? {
+                if let Retry::Later(delay) =
+                    self.fail(&mut task, &message, Some(&stat), outcomes)?
+                {
                     self.requeue(task, now + delay);
                 }
-                return Ok(false);
+                return Ok(None);
             }
         };
         if let Some((id, from)) = self.find_moved_from(&hash, &task.path)? {
@@ -369,41 +574,38 @@ impl<R: TextRecognizer> Engine<R> {
                 from,
                 to: task.path,
             });
-            return Ok(false);
+            return Ok(None);
         }
 
-        match self.read_and_store(
-            &task.path,
-            stat.size,
-            stat.modified,
-            stat.modified.div_euclid(1000),
-            Some(&hash),
-        ) {
-            Ok(()) => outcomes.push(Outcome::Indexed(task.path)),
-            Err(EngineError::Recognize { message, .. }) => {
-                if let Retry::Later(delay) = self.fail(&mut task, &message, &stat, outcomes)? {
-                    self.requeue(task, now + delay);
-                }
-            }
-            Err(other) => return Err(other),
-        }
-        Ok(true)
+        // Handed to a worker; the task waits here until the result is back.
+        let job = Job {
+            path: task.path.clone(),
+            size: stat.size,
+            modified: stat.modified,
+            hash: Some(hash),
+        };
+        self.in_flight.borrow_mut().insert(key(&task.path), task);
+        Ok(Some(job))
     }
 
-    /// Counts a failed attempt: retry later, or give up and mark the file
-    /// `failed` so the next `reconcile` tries again.
+    /// Counts a failed attempt: retry later, or give up and report it. When
+    /// the file's `stat` is known the file is also marked `failed` so the
+    /// next `reconcile` tries again; without it (a probe error) the record
+    /// is left as it was.
     fn fail(
         &self,
         task: &mut Task,
         message: &str,
-        stat: &FileStat,
+        stat: Option<&FileStat>,
         outcomes: &mut Vec<Outcome>,
     ) -> Result<Retry> {
         task.failures += 1;
         if let Some(delay) = RETRY_BACKOFF_MS.get(task.failures - 1) {
             return Ok(Retry::Later(*delay));
         }
-        self.mark_failed(&task.path, stat)?;
+        if let Some(stat) = stat {
+            self.mark_failed(&task.path, stat)?;
+        }
         outcomes.push(Outcome::Failed {
             path: task.path.clone(),
             message: message.to_owned(),
@@ -620,7 +822,7 @@ impl<R: TextRecognizer> Engine<R> {
                 .parent()
                 .is_some_and(|parent| folder_key(parent) == wanted)
             {
-                self.queue_removal(&path)?;
+                self.queue_removal(&path, false)?;
             }
         }
         Ok(())
