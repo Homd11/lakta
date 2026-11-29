@@ -10,6 +10,7 @@ pub mod folders;
 pub mod hotkey;
 pub mod ocr;
 pub mod system;
+pub mod thumbnail;
 pub mod watcher;
 
 /// Errors from Windows adapters.
