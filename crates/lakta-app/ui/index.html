@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lakta</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <div class="window">
+    <header class="search-row" data-tauri-drag-region>
+      <span class="icon search-icon" aria-hidden="true">&#xE721;</span>
+      <input id="query" class="query" type="text" dir="auto" role="combobox"
+             aria-expanded="true" aria-controls="results" aria-autocomplete="list"
+             autocomplete="off" spellcheck="false">
+      <div id="status" class="status"></div>
+      <div id="progress" class="progress" hidden><div class="progress-fill"></div></div>
+    </header>
+
+    <main id="body" class="body">
+      <section id="well" class="well">
+        <div id="notices"></div>
+        <div id="results" class="results" role="listbox"></div>
+        <div id="empty" class="empty" hidden></div>
+      </section>
+      <aside id="preview" class="preview"></aside>
+    </main>
+
+    <footer class="footer" data-tauri-drag-region>
+      <span id="count" class="count"></span>
+      <ul id="keys" class="keys"></ul>
+    </footer>
+  </div>
+  <div id="announce" class="visually-hidden" aria-live="polite"></div>
+</body>
+</html>

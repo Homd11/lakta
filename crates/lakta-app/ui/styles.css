@@ -1,0 +1,502 @@
+/* Lakta search window. Tokens and rules: see DESIGN.md at the repo root. */
+
+:root {
+  color-scheme: light;
+  --sheet: #FBFBFC;
+  --canvas: #EDEFF2;
+  --graphite: #1B1F27;
+  --pencil: #5B6371;
+  --line: #D9DCE2;
+  --ink: #2447C9;
+  --marker: #FFE03A;
+  --on-marker: #1B1F27;
+  /* The marker over an image: translucent, with a hairline edge. */
+  --mark-fill: rgb(255 214 10 / 0.55);
+  --mark-edge: rgb(170 128 0 / 0.75);
+  --loading: #E3E6EA;
+  --edge: rgb(27 31 39 / 0.14);
+
+  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --icons: "Segoe Fluent Icons", "Segoe MDL2 Assets";
+
+  --query-size: 20px;
+  --query-line: 28px;
+  --body-size: 14px;
+  --body-line: 20px;
+  --meta-size: 13px;
+  --meta-line: 18px;
+  --key-size: 12px;
+  --key-line: 16px;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --sheet: #24272E;
+  --canvas: #1A1C21;
+  --graphite: #E6E8EC;
+  --pencil: #A0A7B3;
+  --line: #383C46;
+  --ink: #8CA8FF;
+  --marker: #F2D33C;
+  --on-marker: #17191E;
+  --mark-fill: rgb(242 211 60 / 0.5);
+  --mark-edge: rgb(255 226 90 / 0.9);
+  --loading: #2B2E36;
+  --edge: rgb(230 232 236 / 0.16);
+}
+
+/* Arabic letters read smaller at the same size and need taller lines. */
+:root:lang(ar) {
+  --query-line: 32px;
+  --body-size: 15px;
+  --body-line: 24px;
+  --meta-size: 14px;
+  --meta-line: 20px;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  background: var(--sheet);
+  color: var(--graphite);
+  font: var(--body-size) / var(--body-line) var(--font);
+  font-variant-numeric: tabular-nums;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+
+::selection { background: color-mix(in srgb, var(--ink) 25%, transparent); }
+
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.icon {
+  font-family: var(--icons);
+  font-style: normal;
+  font-weight: normal;
+  line-height: 1;
+  speak: never;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---- Window frame ---- */
+
+.window {
+  display: grid;
+  grid-template-rows: 56px minmax(0, 1fr) 36px;
+  height: 100vh;
+}
+
+/* ---- Search row: the window is the search box ---- */
+
+.search-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-inline: 20px 16px;
+  border-block-end: 1px solid var(--line);
+}
+
+.search-icon {
+  font-size: 18px;
+  color: var(--pencil);
+  pointer-events: none;
+}
+
+.query {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--graphite);
+  font: var(--query-size) / var(--query-line) var(--font);
+  caret-color: var(--ink);
+  outline: none;
+}
+
+.query::placeholder { color: var(--pencil); opacity: 1; }
+
+/* The text reads in its own direction but stays next to the magnifier. */
+:root[dir="ltr"] .query { text-align: left; }
+:root[dir="rtl"] .query { text-align: right; }
+
+.status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--pencil);
+  font-size: var(--meta-size);
+  line-height: var(--meta-line);
+  white-space: nowrap;
+}
+
+.text-button {
+  padding: 2px 4px;
+  margin-inline: -4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.text-button:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+.progress {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: -1px;
+  height: 2px;
+}
+
+.progress-fill {
+  height: 100%;
+  width: 0;
+  background: var(--ink);
+  transition: width 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.progress.paused .progress-fill { background: var(--pencil); }
+
+/* ---- Body: results well and preview pane ---- */
+
+.body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  min-height: 0;
+}
+
+.body.no-preview { grid-template-columns: minmax(0, 1fr); }
+.body.no-preview .preview { display: none; }
+
+@media (width < 760px) {
+  .body { grid-template-columns: minmax(0, 1fr); }
+  .body .preview { display: none; }
+}
+
+.well {
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) var(--canvas);
+  padding-block: 16px;
+  padding-inline: 16px 12px;
+  background: var(--canvas);
+}
+
+/* ---- Results ---- */
+
+.day {
+  margin: 0 0 8px;
+  color: var(--pencil);
+  font-size: var(--meta-size);
+  line-height: var(--meta-line);
+  font-weight: 600;
+}
+
+.group + .group .day { margin-block-start: 20px; }
+
+.row {
+  display: flex;
+  gap: 8px;
+  margin-block-end: 8px;
+}
+
+.tile {
+  position: relative;
+  flex: none;
+  border-radius: 6px;
+  background: var(--loading);
+  overflow: hidden;
+}
+
+/* The edge is drawn over the image, so a dark screenshot keeps its outline
+   in dark mode and a white one keeps it in light mode. */
+.tile::after,
+.preview-frame::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--edge);
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.tile:hover::after { border-color: var(--pencil); }
+
+.tile[aria-selected="true"] {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+/* The image fills its box; app.js crops it around the matched word. */
+.shot {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.shot img {
+  position: absolute;
+  max-width: none;
+  -webkit-user-drag: none;
+}
+
+/* White screenshots glare in a dark window; dim them a little until chosen. */
+:root[data-theme="dark"] .tile:not([aria-selected="true"]) img { filter: brightness(0.9); }
+
+.tile-time {
+  position: absolute;
+  inset-block-end: 6px;
+  inset-inline-start: 6px;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--sheet);
+  color: var(--graphite);
+  font-size: var(--key-size);
+  line-height: var(--key-line);
+  white-space: nowrap;
+  visibility: hidden;
+}
+
+.tile:hover .tile-time { visibility: visible; }
+
+/* Image coordinates are physical, so marks use left/top even in Arabic. */
+.mark {
+  position: absolute;
+  background: var(--mark-fill);
+  outline: 1px solid var(--mark-edge);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.tile.missing .shot { display: none; }
+
+.missing-name {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 8px;
+  color: var(--pencil);
+  font-size: var(--key-size);
+  line-height: var(--key-line);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+/* ---- Notices ---- */
+
+.notice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 2px 12px;
+  margin-block-end: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--sheet);
+}
+
+.notice .icon {
+  grid-row: span 2;
+  margin-block-start: 2px;
+  font-size: 16px;
+  color: var(--graphite);
+}
+
+.notice-title { margin: 0; font-weight: 600; }
+.notice-body { margin: 0; grid-column: 2; color: var(--pencil); }
+
+.notice .button {
+  grid-column: 3;
+  grid-row: 1 / span 2;
+  align-self: center;
+}
+
+.button {
+  height: 32px;
+  padding-inline: 12px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--sheet);
+  color: var(--graphite);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.button:hover { background: var(--canvas); }
+.button:active { color: var(--pencil); }
+
+/* ---- Empty states ---- */
+
+.empty {
+  max-width: 46ch;
+  margin: 72px auto 0;
+  text-align: center;
+}
+
+.empty-title {
+  margin: 0 0 4px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.empty-body { margin: 0; color: var(--pencil); }
+.empty-body + .empty-body { margin-block-start: 8px; }
+
+.folders {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--graphite);
+}
+
+/* ---- Preview pane ---- */
+
+.preview {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) var(--sheet);
+  padding: 16px;
+  border-inline-start: 1px solid var(--line);
+}
+
+.preview-frame {
+  position: relative;
+  flex: none;
+  max-width: 100%;
+  margin-inline: auto;
+  border-radius: 6px;
+  background: var(--loading);
+  overflow: hidden;
+}
+
+.snippet {
+  margin: 0;
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
+  overflow-wrap: anywhere;
+}
+
+mark {
+  background: var(--marker);
+  color: var(--on-marker);
+  border-radius: 2px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.meta dt { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.meta dd { margin: 0; overflow-wrap: anywhere; }
+
+.when {
+  color: var(--pencil);
+  font-size: var(--meta-size);
+  line-height: var(--meta-line);
+  margin-block-end: 4px;
+}
+
+.name { font-weight: 600; }
+
+.folder {
+  color: var(--pencil);
+  font-size: var(--meta-size);
+  line-height: var(--meta-line);
+}
+
+/* ---- Footer ---- */
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-inline: 16px;
+  border-block-start: 1px solid var(--line);
+  color: var(--pencil);
+  font-size: var(--key-size);
+  line-height: var(--key-line);
+  container-type: inline-size;
+}
+
+.count { white-space: nowrap; }
+
+.keys {
+  display: flex;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow: hidden;
+}
+
+.keys li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+kbd {
+  min-width: 22px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--canvas);
+  color: var(--graphite);
+  font: var(--key-size) / var(--key-line) var(--font);
+  text-align: center;
+}
+
+/* Narrow windows keep the most used keys. */
+@container (width < 560px) {
+  .keys li[data-key="reveal"] { display: none; }
+}
+
+@container (width < 440px) {
+  .keys li[data-key="open"] { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress-fill { transition: none; }
+}

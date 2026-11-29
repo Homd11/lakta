@@ -1,0 +1,49 @@
+// The window's only door to the Rust side. Inside Tauri it calls the app's
+// commands; opened in a plain browser (for design work) it uses mock.js.
+//
+// Contract (the Rust commands return exactly these shapes):
+//
+//   init()   -> { language: "en-US", keys: ["copy", "close", ...],
+//                 notices: ["win10" | "noOcr" | "hotkey"], folders: ["C:\\...", ...] }
+//   status() -> { state: "idle" | "reading" | "paused", done, total, error }
+//   recent() -> Hit[]            newest first, at most 60, marks: []
+//   search(query) -> Hit[]       best match first, at most 200
+//   marks(query, ids) -> [{ id, marks }]   word boxes for hits that came back
+//                                          with marks: null
+//
+//   Hit = { id, path, name, folder, width, height,
+//           capturedAt,          Unix seconds
+//           thumb,               URL of a small cached copy (the app's protocol)
+//           image,               URL of the full image (the app's protocol)
+//           snippet,             the matched line, or null
+//           highlights,          [[start, end], ...] character ranges in snippet
+//           marks }              [[x, y, w, h], ...] matched word boxes as
+//                                fractions (0..1) of the image width and height;
+//                                null when not sent yet (fetch with marks())
+//
+//   Events: "status" (payload: status()), "shown" (the window was shown again).
+
+function tauriApi(tauri) {
+  const { invoke } = tauri.core;
+  const { listen } = tauri.event;
+
+  return {
+    init: () => invoke("init"),
+    status: () => invoke("status"),
+    recent: () => invoke("recent"),
+    search: (query) => invoke("search", { query }),
+    marks: (query, ids) => invoke("marks", { query, ids }),
+    resume: () => invoke("resume_indexing"),
+    dismissNotice: (id) => invoke("dismiss_notice", { id }),
+    openLanguageSettings: () => invoke("open_language_settings"),
+    hide: () => invoke("hide_window"),
+    onStatus: (callback) => listen("status", (event) => callback(event.payload)),
+    onShown: (callback) => listen("shown", () => callback()),
+  };
+}
+
+export async function connect() {
+  if (window.__TAURI__) return tauriApi(window.__TAURI__);
+  const { createMock } = await import("./mock.js");
+  return createMock(new URLSearchParams(location.search));
+}

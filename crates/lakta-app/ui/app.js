@@ -1,0 +1,589 @@
+// The search window: type a word, see the screenshots that contain it.
+
+import { connect } from "./api.js";
+import { loadStrings, t, formatNumber, dayHeading, daysAgo, whenText, shortWhen } from "./i18n.js";
+
+const ROW_HEIGHT = 120;
+const GAP = 8;
+// Tiles keep the screenshot's shape between these aspect ratios; anything
+// taller or wider is cropped around the matched word.
+const MIN_ASPECT = 0.6;
+const MAX_ASPECT = 2.4;
+const MAX_RESULTS = 200;
+const PREVIEW_MAX_HEIGHT = 300;
+const FIRST_BATCH = 30; // tiles drawn before the first paint
+const TYPING_PAUSE_MS = 60;
+
+const $ = (id) => document.getElementById(id);
+const ui = {
+  query: $("query"),
+  status: $("status"),
+  progress: $("progress"),
+  body: $("body"),
+  well: $("well"),
+  notices: $("notices"),
+  results: $("results"),
+  empty: $("empty"),
+  preview: $("preview"),
+  count: $("count"),
+  keys: $("keys"),
+  announce: $("announce"),
+};
+
+let api;
+let info;
+let status = { state: "idle", done: 0, total: 0, error: null };
+let hits = [];
+let mode = "recent";
+let shownQuery = "";
+let selected = -1;
+let inResults = false;
+let tiles = [];
+let searchSeq = 0;
+let renderSeq = 0;
+let typingTimer;
+let announceTimer;
+let layoutWidth = 0;
+
+// ---- Small DOM helpers ----
+
+function el(tag, props = {}, children = []) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === "class") node.className = value;
+    else if (key === "text") node.textContent = value;
+    else if (key.includes("-") || key === "role" || key === "dir") node.setAttribute(key, value);
+    else node[key] = value;
+  }
+  node.append(...children);
+  return node;
+}
+
+function icon(codepoint) {
+  return el("span", { class: "icon", "aria-hidden": "true", text: String.fromCodePoint(codepoint) });
+}
+
+const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+
+// ---- Layout ----
+
+const tileAspect = (hit) => clamp(hit.width / hit.height, MIN_ASPECT, MAX_ASPECT);
+
+/** The height that makes `row` exactly fill `width`. */
+function fillHeight(row, width) {
+  const aspects = row.reduce((sum, item) => sum + item.aspect, 0);
+  return (width - GAP * (row.length - 1)) / aspects;
+}
+
+/**
+ * Splits `items` into justified rows that each fill `width`, choosing the
+ * row breaks that keep every row closest to the target height overall. The
+ * last row may stay short instead of growing to fill the width.
+ */
+function justify(items, width) {
+  const list = items.map((item) => ({ ...item, aspect: tileAspect(item.hit) }));
+  const count = list.length;
+  const cost = new Array(count + 1).fill(Infinity);
+  const start = new Array(count + 1).fill(0);
+  cost[0] = 0;
+  for (let end = 1; end <= count; end += 1) {
+    let aspects = 0;
+    for (let first = end - 1; first >= 0; first -= 1) {
+      aspects += list[first].aspect;
+      const height = (width - GAP * (end - first - 1)) / aspects;
+      if (height < ROW_HEIGHT / 2 && end - first > 1) break; // more only shrinks it
+      const last = end === count && height > ROW_HEIGHT;
+      const total = cost[first] + (last ? 0 : (height - ROW_HEIGHT) ** 2);
+      if (total < cost[end]) {
+        cost[end] = total;
+        start[end] = first;
+      }
+    }
+  }
+  const rows = [];
+  for (let end = count; end > 0; end = start[end]) {
+    const row = list.slice(start[end], end);
+    const height = fillHeight(row, width);
+    rows.unshift({ height: end === count ? Math.min(ROW_HEIGHT, height) : height, items: row });
+  }
+  return rows;
+}
+
+/** Where a cropped image centres: the first matched word, else its top (tall) or middle. */
+function focusPoint(hit) {
+  const first = hit.marks?.[0];
+  if (first) {
+    const [x, y, w, h] = first;
+    return { x: x + w / 2, y: y + h / 2 };
+  }
+  return { x: 0.5, y: hit.height > hit.width ? 0 : 0.5 };
+}
+
+/**
+ * The image filling a `boxWidth` x `boxHeight` box, cropped around the
+ * matched word when its shape differs, with every matched word marked.
+ * Marks use the same scale and offset as the image, so they stay on target.
+ */
+function shot(hit, boxWidth, boxHeight, source) {
+  const scale = Math.max(boxWidth / hit.width, boxHeight / hit.height);
+  const width = hit.width * scale;
+  const height = hit.height * scale;
+  const focus = focusPoint(hit);
+  const left = clamp(boxWidth / 2 - focus.x * width, boxWidth - width, 0);
+  const top = clamp(boxHeight / 2 - focus.y * height, boxHeight - height, 0);
+
+  const node = el("div", { class: "shot" });
+  const img = el("img", { alt: "", decoding: "async", loading: "lazy", draggable: false, src: source });
+  Object.assign(img.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
+  node.append(img);
+  for (const [x, y, w, h] of hit.marks ?? []) {
+    // A highlighter stroke runs a little past the word on every side.
+    const wordHeight = h * height;
+    const markHeight = Math.max(3, wordHeight * 1.3);
+    const reach = wordHeight * 0.2;
+    const mark = el("span", { class: "mark" });
+    Object.assign(mark.style, {
+      left: `${left + x * width - reach}px`,
+      top: `${top + (y + h / 2) * height - markHeight / 2}px`,
+      width: `${w * width + reach * 2}px`,
+      height: `${markHeight}px`,
+    });
+    node.append(mark);
+  }
+  return { node, img };
+}
+
+function tile(hit, index, width, height, row) {
+  const node = el("div", {
+    class: "tile",
+    id: `hit-${index}`,
+    role: "option",
+    "aria-selected": "false",
+    "aria-label": t("tile.label", { name: hit.name, when: whenText(hit.capturedAt) }),
+  });
+  node.dataset.index = index;
+  node.style.width = `${width}px`;
+  node.style.height = `${height}px`;
+  const { node: image, img } = shot(hit, width, height, hit.thumb);
+  img.addEventListener("error", () => {
+    node.classList.add("missing");
+    node.append(el("span", { class: "missing-name", dir: "auto", text: hit.name }));
+  });
+  // The time shows on hover; the end of the tile stays free for the app badge.
+  node.append(image, el("span", { class: "tile-time", "aria-hidden": "true", text: shortWhen(hit.capturedAt) }));
+  node.addEventListener("mousedown", (event) => {
+    event.preventDefault(); // keep the caret in the search box
+    inResults = true;
+    select(index);
+  });
+  tiles[index] = { node, row, width, height };
+  if (hit.marks === null) marksObserver.observe(node);
+  return node;
+}
+
+function groups() {
+  if (mode !== "recent") return [{ heading: null, items: hits.map((hit, index) => ({ hit, index })) }];
+  const result = [];
+  hits.forEach((hit, index) => {
+    const day = daysAgo(hit.capturedAt);
+    const last = result.at(-1);
+    if (last?.day === day) last.items.push({ hit, index });
+    else result.push({ day, heading: dayHeading(hit.capturedAt), items: [{ hit, index }] });
+  });
+  return result;
+}
+
+function renderResults() {
+  const seq = ++renderSeq;
+  tiles = [];
+  marksObserver.disconnect();
+  ui.results.replaceChildren();
+  ui.results.setAttribute("aria-label", t("results.label"));
+  const width = ui.results.clientWidth;
+  layoutWidth = width;
+  if (!hits.length || width === 0) return;
+
+  // Build every row, but attach only the first batch before the first paint.
+  const pieces = [];
+  let row = 0;
+  groups().forEach((group, number) => {
+    const container = group.heading
+      ? el("div", { class: "group", role: "group", "aria-labelledby": `day-${number}` })
+      : null;
+    if (container) container.append(el("h2", { class: "day", id: `day-${number}`, text: group.heading }));
+    for (const line of justify(group.items, width)) {
+      const rowNode = el("div", { class: "row", role: "presentation" });
+      for (const item of line.items) {
+        rowNode.append(tile(item.hit, item.index, item.aspect * line.height, line.height, row));
+      }
+      pieces.push({ parent: container ?? ui.results, node: rowNode, count: line.items.length });
+      row += 1;
+    }
+    if (container) ui.results.append(container); // headings first; rows follow
+  });
+  let drawn = 0;
+  let next = 0;
+  while (next < pieces.length && drawn < FIRST_BATCH) {
+    pieces[next].parent.append(pieces[next].node);
+    drawn += pieces[next].count;
+    next += 1;
+  }
+  requestAnimationFrame(() => {
+    if (seq !== renderSeq) return;
+    for (const piece of pieces.slice(next)) piece.parent.append(piece.node);
+  });
+  markSelected();
+}
+
+// ---- Matched words for results further down ----
+
+// Search returns word boxes for the top results only; the rest are fetched
+// as their tiles come near the visible area.
+const wanted = new Set();
+let wantedTimer;
+const marksObserver = new IntersectionObserver(
+  (entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      wanted.add(Number(entry.target.dataset.index));
+      marksObserver.unobserve(entry.target);
+    }
+    clearTimeout(wantedTimer);
+    wantedTimer = setTimeout(fetchMarks, 30);
+  },
+  { root: ui.well, rootMargin: "400px 0px" },
+);
+
+async function fetchMarks() {
+  const seq = searchSeq;
+  const indexes = [...wanted];
+  wanted.clear();
+  if (!indexes.length) return;
+  const found = await api.marks(shownQuery, indexes.map((index) => hits[index].id));
+  if (seq !== searchSeq) return;
+  const byId = new Map(found.map((item) => [item.id, item.marks]));
+  for (const index of indexes) {
+    const hit = hits[index];
+    hit.marks = byId.get(hit.id) ?? [];
+    const placed = tiles[index];
+    if (!placed) continue;
+    placed.node.querySelector(".shot").replaceWith(shot(hit, placed.width, placed.height, hit.thumb).node);
+    if (index === selected) renderPreview();
+  }
+}
+
+// ---- Selection and keyboard ----
+
+function markSelected() {
+  for (const [index, placed] of tiles.entries()) {
+    placed?.node.setAttribute("aria-selected", String(index === selected));
+  }
+  if (selected >= 0 && tiles[selected]) {
+    ui.query.setAttribute("aria-activedescendant", tiles[selected].node.id);
+  } else {
+    ui.query.removeAttribute("aria-activedescendant");
+  }
+}
+
+function select(index) {
+  if (index < 0 || index >= hits.length) return;
+  selected = index;
+  markSelected();
+  tiles[index]?.node.scrollIntoView({ block: "nearest" });
+  renderPreview();
+}
+
+function centerX(node) {
+  const box = node.getBoundingClientRect();
+  return box.left + box.width / 2;
+}
+
+/** Moves to the tile in the next row up or down nearest the same spot. */
+function moveRows(direction) {
+  const current = tiles[selected];
+  if (!current) return;
+  const target = current.row + direction;
+  const candidates = tiles
+    .map((placed, index) => ({ ...placed, index }))
+    .filter((placed) => placed.row === target);
+  if (!candidates.length) {
+    if (direction < 0) inResults = false; // back to the text
+    return;
+  }
+  const x = centerX(current.node);
+  const nearest = candidates.reduce((best, placed) =>
+    Math.abs(centerX(placed.node) - x) < Math.abs(centerX(best.node) - x) ? placed : best,
+  );
+  select(nearest.index);
+}
+
+function onKeyDown(event) {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    api.hide();
+    return;
+  }
+  if (!hits.length || event.altKey || event.ctrlKey || event.metaKey) return;
+  const rtl = document.documentElement.dir === "rtl";
+  const forward = rtl ? "ArrowLeft" : "ArrowRight";
+  const back = rtl ? "ArrowRight" : "ArrowLeft";
+  switch (event.key) {
+    case "ArrowDown":
+      event.preventDefault();
+      if (inResults) moveRows(1);
+      inResults = true;
+      break;
+    case "ArrowUp":
+      event.preventDefault();
+      if (inResults) moveRows(-1);
+      break;
+    case forward:
+    case back:
+      if (!inResults) return; // the arrows move the text cursor
+      event.preventDefault();
+      select(selected + (event.key === forward ? 1 : -1));
+      break;
+    default:
+  }
+}
+
+// ---- Preview ----
+
+function snippetNode(hit) {
+  const node = el("p", { class: "snippet", dir: "auto" });
+  const chars = Array.from(hit.snippet);
+  let at = 0;
+  for (const [start, end] of hit.highlights ?? []) {
+    if (start > at) node.append(chars.slice(at, start).join(""));
+    node.append(el("mark", { text: chars.slice(start, end).join("") }));
+    at = end;
+  }
+  if (at < chars.length) node.append(chars.slice(at).join(""));
+  return node;
+}
+
+function renderPreview() {
+  const hit = hits[selected];
+  ui.body.classList.toggle("no-preview", !hit);
+  if (!hit) {
+    ui.preview.replaceChildren();
+    return;
+  }
+  const available = ui.preview.clientWidth - 32;
+  if (available <= 0) return; // folded away in a narrow window
+  // Wide images show whole; tall ones are cropped around the match.
+  const aspect = Math.max(hit.width / hit.height, MIN_ASPECT);
+  let width = available;
+  let height = width / aspect;
+  if (height > PREVIEW_MAX_HEIGHT) {
+    height = PREVIEW_MAX_HEIGHT;
+    width = height * aspect;
+  }
+  const frame = el("div", { class: "preview-frame" });
+  frame.style.width = `${width}px`;
+  frame.style.height = `${height}px`;
+  const { node: image, img } = shot(hit, width, height, hit.image);
+  img.loading = "eager";
+  img.addEventListener("error", () => {
+    frame.replaceChildren(el("p", { class: "missing-name", text: t("preview.missing") }));
+  });
+  frame.append(image);
+
+  const parts = [frame];
+  if (hit.snippet) parts.push(snippetNode(hit));
+  parts.push(
+    el("dl", { class: "meta" }, [
+      el("dd", { class: "when", text: whenText(hit.capturedAt) }),
+      el("dd", { class: "name" }, [el("bdi", { text: hit.name })]),
+      el("dd", { class: "folder" }, [el("bdi", { text: hit.folder })]),
+    ]),
+  );
+  ui.preview.replaceChildren(...parts);
+}
+
+// ---- Status, count, notices, empty states ----
+
+function renderStatus() {
+  const { state, done, total } = status;
+  ui.status.replaceChildren();
+  ui.progress.hidden = state === "idle";
+  ui.progress.classList.toggle("paused", state === "paused");
+  if (state === "idle") return;
+  const values = { done: formatNumber(done), total: formatNumber(total) };
+  ui.status.append(el("span", { text: t(state === "paused" ? "status.paused" : "status.reading", values) }));
+  if (state === "paused") {
+    const resume = el("button", { class: "text-button", type: "button", text: t("status.resume") });
+    resume.addEventListener("click", () => api.resume());
+    ui.status.append(resume);
+  }
+  ui.progress.firstElementChild.style.width = `${total ? (done / total) * 100 : 0}%`;
+}
+
+function countText() {
+  if (mode === "recent") return t("count.recent");
+  if (hits.length >= MAX_RESULTS) return t("count.capped", { n: hits.length });
+  return t("count.matches", { n: hits.length });
+}
+
+function renderCount() {
+  ui.count.textContent = hits.length ? countText() : "";
+  clearTimeout(announceTimer);
+  announceTimer = setTimeout(() => {
+    ui.announce.textContent = hits.length ? countText() : ui.empty.textContent;
+  }, 500);
+}
+
+function renderEmpty() {
+  const empty = !hits.length;
+  ui.empty.hidden = !empty;
+  if (!empty) return;
+  const parts = [];
+  if (mode === "search") {
+    parts.push(el("p", { class: "empty-title", dir: "auto", text: t("empty.noMatch.title", { query: shownQuery }) }));
+    parts.push(el("p", { class: "empty-body", text: t("empty.noMatch.body") }));
+    if (status.state !== "idle") parts.push(el("p", { class: "empty-body", text: t("empty.noMatch.reading") }));
+  } else if (status.state !== "idle") {
+    parts.push(el("p", { class: "empty-title", text: t("empty.first.title") }));
+    parts.push(el("p", { class: "empty-body", text: t("empty.first.body") }));
+  } else {
+    parts.push(el("p", { class: "empty-title", text: t("empty.none.title") }));
+    parts.push(el("p", { class: "empty-body", text: t("empty.none.body") }));
+    parts.push(el("ul", { class: "folders" }, info.folders.map((folder) => el("li", {}, [el("bdi", { text: folder })]))));
+  }
+  ui.empty.replaceChildren(...parts);
+}
+
+const NOTICES = {
+  win10: { icon: 0xe946, action: "notice.win10.action", run: () => api.dismissNotice("win10"), dismiss: true },
+  noOcr: { icon: 0xe7ba, action: "notice.noOcr.action", run: () => api.openLanguageSettings() },
+  hotkey: { icon: 0xe7ba },
+  error: { icon: 0xe783 },
+};
+
+function notice(id) {
+  const spec = NOTICES[id];
+  const node = el("div", { class: "notice", role: "status" }, [
+    icon(spec.icon),
+    el("p", { class: "notice-title", text: t(`notice.${id}.title`) }),
+    el("p", { class: "notice-body", text: t(`notice.${id}.body`) }),
+  ]);
+  if (spec.action) {
+    const button = el("button", { class: "button", type: "button", text: t(spec.action) });
+    button.addEventListener("click", () => {
+      spec.run();
+      if (spec.dismiss) node.remove();
+    });
+    node.append(button);
+  }
+  return node;
+}
+
+function renderNotices() {
+  const ids = [...info.notices];
+  if (status.error) ids.push("error");
+  ui.notices.replaceChildren(...ids.map(notice));
+}
+
+function renderKeys() {
+  const labels = { copy: "Enter", open: "Ctrl+Enter", reveal: "Alt+Enter", close: "Esc" };
+  ui.keys.replaceChildren(
+    ...info.keys.map((key) =>
+      el("li", { "data-key": key }, [el("kbd", { text: labels[key] }), el("span", { text: t(`keys.${key}`) })]),
+    ),
+  );
+}
+
+// ---- Searching ----
+
+async function run() {
+  const seq = ++searchSeq;
+  const text = ui.query.value.trim();
+  const result = text ? await api.search(text) : await api.recent();
+  if (seq !== searchSeq) return; // a newer search already started
+  hits = result;
+  mode = text ? "search" : "recent";
+  shownQuery = text;
+  selected = hits.length ? 0 : -1;
+  inResults = false;
+  ui.well.scrollTop = 0;
+  renderResults();
+  renderEmpty();
+  renderPreview();
+  renderCount();
+}
+
+function onInput() {
+  clearTimeout(typingTimer);
+  typingTimer = setTimeout(run, TYPING_PAUSE_MS);
+}
+
+function applyTheme(forced) {
+  const media = matchMedia("(prefers-color-scheme: dark)");
+  const apply = () => {
+    document.documentElement.dataset.theme = forced ?? (media.matches ? "dark" : "light");
+  };
+  media.addEventListener("change", apply);
+  apply();
+}
+
+/** This is an app window, not a web page: no browser menu, zoom, reload or find. */
+function lockBrowserFeatures() {
+  document.addEventListener("contextmenu", (event) => event.preventDefault());
+  document.addEventListener(
+    "wheel",
+    (event) => {
+      if (event.ctrlKey) event.preventDefault();
+    },
+    { passive: false },
+  );
+  const blocked = new Set(["+", "=", "-", "_", "0", "r", "p", "f", "g", "j", "h", "u", "s", "o", "n", "t", "w"]);
+  document.addEventListener("keydown", (event) => {
+    const key = event.key.toLowerCase();
+    if (event.key === "F5" || event.key === "F3" || event.key === "F7" || event.key === "F12") event.preventDefault();
+    else if ((event.ctrlKey || event.metaKey) && blocked.has(key)) event.preventDefault();
+    else if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) event.preventDefault();
+  });
+}
+
+async function main() {
+  api = await connect();
+  info = await api.init();
+  await loadStrings(info.language);
+  applyTheme(info.theme);
+  lockBrowserFeatures();
+
+  ui.query.placeholder = t("search.placeholder");
+  ui.query.setAttribute("aria-label", t("search.label"));
+  renderKeys();
+
+  status = await api.status();
+  renderStatus();
+  renderNotices();
+  api.onStatus((next) => {
+    const errorChanged = Boolean(next.error) !== Boolean(status.error);
+    status = next;
+    renderStatus();
+    if (errorChanged) renderNotices();
+    if (!hits.length) renderEmpty();
+  });
+  api.onShown(() => {
+    ui.query.focus();
+    ui.query.select();
+    run(); // recent screenshots may have changed while hidden
+  });
+
+  ui.query.addEventListener("input", onInput);
+  ui.query.addEventListener("keydown", onKeyDown);
+  new ResizeObserver(() => {
+    if (ui.results.clientWidth !== layoutWidth) {
+      renderResults();
+      renderPreview();
+    }
+  }).observe(ui.results);
+
+  if (info.query) ui.query.value = info.query;
+  await run();
+  ui.query.focus();
+}
+
+main();
