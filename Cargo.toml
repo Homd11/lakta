@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/lakta-core", "crates/lakta-windows", "crates/lakta-cli"]
+members = ["crates/lakta-core", "crates/lakta-windows", "crates/lakta-cli", "crates/lakta-app"]
 
 [workspace.package]
 version = "0.1.0"

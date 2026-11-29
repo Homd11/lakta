@@ -1,0 +1,27 @@
+[package]
+name = "lakta-app"
+description = "The Lakta tray app and search window (Tauri)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "lakta-app"
+path = "src/main.rs"
+
+[dependencies]
+lakta-core = { path = "../lakta-core" }
+lakta-windows = { path = "../lakta-windows" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
+
+[build-dependencies]
+tauri-build = "2"
+
+[lints]
+workspace = true

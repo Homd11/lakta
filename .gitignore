@@ -18,3 +18,7 @@ node_modules/
 *.bmp
 !docs/images/
 !docs/images/**
+
+# The app's icons are generated from icons/*.svg and needed by the build.
+!crates/lakta-app/icons/*.png
+crates/lakta-app/gen/

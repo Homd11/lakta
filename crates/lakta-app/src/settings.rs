@@ -1,0 +1,193 @@
+//! The user's settings, kept in `settings.json` next to the index.
+
+use std::path::Path;
+
+use lakta_windows::hotkey::{self, Hotkey};
+use serde::{Deserialize, Serialize};
+
+/// What the user can change. A missing or broken file means these defaults.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Settings {
+    /// Hide the search window instead of closing it, so it opens at once.
+    pub keep_window_ready: bool,
+    /// The global shortcut as text, such as `Win+Shift+F`.
+    pub hotkey: String,
+    /// Notices the user has dismissed for good.
+    pub dismissed_notices: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            keep_window_ready: true,
+            hotkey: hotkey::DEFAULT.label(),
+            dismissed_notices: Vec::new(),
+        }
+    }
+}
+
+impl Settings {
+    /// Reads `path`; anything unreadable gives the defaults.
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    /// Writes the settings all at once (a temp file, then a rename), so a
+    /// crash never leaves half a file.
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        let temp = path.with_extension("json.tmp");
+        std::fs::write(&temp, text)?;
+        std::fs::rename(&temp, path)
+    }
+
+    /// The shortcut to register: the saved one, or the default when the
+    /// saved text isn't a shortcut.
+    pub fn hotkey(&self) -> Hotkey {
+        parse_hotkey(&self.hotkey).unwrap_or(hotkey::DEFAULT)
+    }
+
+    /// Remembers that the user dismissed `id`.
+    pub fn dismiss(&mut self, id: &str) {
+        if !self.dismissed_notices.iter().any(|known| known == id) {
+            self.dismissed_notices.push(id.to_owned());
+        }
+    }
+}
+
+/// `Win+Shift+F` back into a shortcut: the inverse of `Hotkey::label`.
+pub fn parse_hotkey(text: &str) -> Option<Hotkey> {
+    let mut modifiers = 0;
+    let mut key = None;
+    for part in text.split('+').map(str::trim) {
+        let bit = match part.to_ascii_lowercase().as_str() {
+            "win" => hotkey::MOD_WIN,
+            "ctrl" => hotkey::MOD_CONTROL,
+            "alt" => hotkey::MOD_ALT,
+            "shift" => hotkey::MOD_SHIFT,
+            _ => {
+                if key.replace(key_code(part)?).is_some() {
+                    return None;
+                }
+                continue;
+            }
+        };
+        modifiers |= bit;
+    }
+    // A shortcut without a modifier would take over a plain key.
+    (modifiers != 0).then_some(Hotkey {
+        modifiers,
+        vk: key?,
+    })
+}
+
+/// A key's virtual-key code from its name: `A`-`Z`, `0`-`9`, `F1`-`F24`.
+fn key_code(name: &str) -> Option<u32> {
+    let upper = name.to_ascii_uppercase();
+    let mut chars = upper.chars();
+    match (chars.next()?, chars.next()) {
+        (letter @ ('A'..='Z' | '0'..='9'), None) => Some(letter as u32),
+        ('F', Some(_)) => match upper[1..].parse::<u32>() {
+            Ok(number @ 1..=24) => Some(0x70 + number - 1),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn temp_file(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("lakta-settings-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        (dir.join("settings.json"), dir)
+    }
+
+    #[test]
+    fn a_missing_file_gives_the_defaults() {
+        let (path, dir) = temp_file("missing");
+
+        let settings = Settings::load(&path);
+
+        assert!(settings.keep_window_ready);
+        assert_eq!(settings.hotkey(), hotkey::DEFAULT);
+        assert!(settings.dismissed_notices.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_broken_file_gives_the_defaults() {
+        let (path, dir) = temp_file("broken");
+        std::fs::write(&path, "{ not json").unwrap();
+
+        assert_eq!(Settings::load(&path), Settings::default());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_with_some_fields_keeps_defaults_for_the_rest() {
+        let (path, dir) = temp_file("partial");
+        std::fs::write(&path, r#"{ "keepWindowReady": false }"#).unwrap();
+
+        let settings = Settings::load(&path);
+
+        assert!(!settings.keep_window_ready);
+        assert_eq!(settings.hotkey(), hotkey::DEFAULT);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn saved_settings_load_back() {
+        let (path, dir) = temp_file("roundtrip");
+        let mut settings = Settings::default();
+        settings.keep_window_ready = false;
+        settings.hotkey = "Win+Shift+K".to_owned();
+        settings.dismiss("win10");
+
+        settings.save(&path).unwrap();
+
+        assert_eq!(Settings::load(&path), settings);
+        assert_eq!(Settings::load(&path).dismissed_notices, vec!["win10"]);
+        // Only settings.json is left behind: no temp file.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dismissing_twice_remembers_once() {
+        let mut settings = Settings::default();
+
+        settings.dismiss("win10");
+        settings.dismiss("win10");
+
+        assert_eq!(settings.dismissed_notices, vec!["win10"]);
+    }
+
+    #[test]
+    fn a_shortcut_survives_being_written_as_text() {
+        for text in ["Win+Shift+F", "Ctrl+Alt+7", "Win+Ctrl+Alt+Shift+F12"] {
+            let parsed = parse_hotkey(text).unwrap();
+            assert_eq!(parsed.label(), text);
+        }
+    }
+
+    #[test]
+    fn text_that_is_not_a_shortcut_falls_back_to_the_default() {
+        for text in ["", "F", "Win+", "Win+Shift", "Win+AB", "Win+F25", "Win+F+G", "Hyper+F"] {
+            assert_eq!(parse_hotkey(text), None, "{text:?}");
+        }
+        let settings = Settings {
+            hotkey: "Win+Nonsense".to_owned(),
+            ..Settings::default()
+        };
+        assert_eq!(settings.hotkey(), hotkey::DEFAULT);
+    }
+}

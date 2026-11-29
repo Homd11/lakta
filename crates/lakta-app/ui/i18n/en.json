@@ -38,5 +38,12 @@
   "notice.hotkey.body": "Open Lakta from its tray icon, or pick another shortcut in the tray icon’s menu.",
   "notice.error.title": "Lakta couldn't save to its index",
   "notice.error.body": "It keeps trying. If this stays, restart Lakta.",
-  "preview.missing": "This file was moved or deleted."
+  "preview.missing": "This file was moved or deleted.",
+  "tray.name": "Lakta",
+  "tray.search": "Search",
+  "tray.pause": "Pause indexing",
+  "tray.resume": "Resume indexing",
+  "tray.shortcut": "Shortcut",
+  "tray.settings": "Settings",
+  "tray.quit": "Quit"
 }
