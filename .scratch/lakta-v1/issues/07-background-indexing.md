@@ -26,6 +26,7 @@
   3. The engine stores the result after re-checking the file's size and modified time.
   4. Keep the existing behaviour tests green.
 - **Probe errors** (`FileProbe::stat` returning `Err`) are currently dropped until the next reconcile or event. Retry them with backoff, and report them.
+- **Backlog newest first (found on the author's real folder).** Today the backlog is processed in alphabetical path order, because the queue is keyed by lowercased path. Snips from earlier the same day ("Screenshot 2026-11-29 …") come *last* among 5,857 files. Process the backlog by modified time, newest first; live files still go ahead of everything.
 - **Removals wait for the whole index queue (from ticket 06).** A removal runs only when no index task is queued, so moves made while Lakta was off are detected first. During a long first-run backlog, a screenshot deleted meanwhile stays searchable until the backlog drains. When the worker pool lands:
   - Let live removals run after their 3 s grace delay, regardless of the backlog.
   - Keep only removals found by reconcile waiting for the backlog.
