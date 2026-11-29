@@ -59,6 +59,14 @@ impl lakta_core::engine::Clock for WindowsClock {
             .map_or(0, |since| since.as_millis() as i64)
     }
 
+    fn monotonic_millis(&self) -> i64 {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        START
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_millis() as i64
+    }
+
     fn utc_offset(&self) -> i32 {
         self.utc_offset_at(self.now())
     }

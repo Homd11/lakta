@@ -313,7 +313,7 @@ impl<R: TextRecognizer> Engine<R> {
     /// newest first. At most one job is handed out per call, so the caller
     /// can feed in new events between files.
     pub fn next_job(&self) -> Result<Next> {
-        let now = self.clock.now_millis();
+        let now = self.clock.monotonic_millis();
         let mut next = Next::default();
         while let Some(key) = self.pick_due(now) {
             let Some(task) = self.queue.borrow_mut().remove(&key) else {
@@ -338,6 +338,39 @@ impl<R: TextRecognizer> Engine<R> {
         Ok(next)
     }
 
+    /// Whether `task` is allowed to run once it is due.
+    fn may_run(
+        &self,
+        key: &str,
+        task: &Task,
+        in_flight: &std::collections::HashMap<String, Task>,
+        indexing_pending: bool,
+    ) -> bool {
+        match task.action {
+            // A file being read has no second job until it's back.
+            Action::Index => !self.paused.get() && !in_flight.contains_key(key),
+            Action::Remove => !(task.held && indexing_pending),
+        }
+    }
+
+    /// How long until the queue has something to do: zero if it already
+    /// has, `None` if nothing is queued or everything queued is waiting on
+    /// something else (paused, a file out with a worker). A caller can sleep
+    /// that long instead of polling.
+    pub fn next_due(&self) -> Option<std::time::Duration> {
+        let now = self.clock.monotonic_millis();
+        let queue = self.queue.borrow();
+        let in_flight = self.in_flight.borrow();
+        let indexing_pending =
+            !in_flight.is_empty() || queue.values().any(|task| task.action == Action::Index);
+        queue
+            .iter()
+            .filter(|(key, task)| self.may_run(key, task, &in_flight, indexing_pending))
+            .map(|(_, task)| task.due)
+            .min()
+            .map(|due| std::time::Duration::from_millis((due - now).max(0) as u64))
+    }
+
     /// The key of the task to look at next, if any is due and allowed to run.
     fn pick_due(&self, now: i64) -> Option<String> {
         let queue = self.queue.borrow();
@@ -347,12 +380,7 @@ impl<R: TextRecognizer> Engine<R> {
         queue
             .iter()
             .filter(|(key, task)| {
-                task.due <= now
-                    && match task.action {
-                        // A file being read has no second job until it's back.
-                        Action::Index => !self.paused.get() && !in_flight.contains_key(*key),
-                        Action::Remove => !(task.held && indexing_pending),
-                    }
+                task.due <= now && self.may_run(key, task, &in_flight, indexing_pending)
             })
             .min_by_key(|(key, task)| {
                 (
@@ -376,7 +404,7 @@ impl<R: TextRecognizer> Engine<R> {
         let Some(mut task) = self.in_flight.borrow_mut().remove(&file_key) else {
             return Ok(Vec::new());
         };
-        let now = self.clock.now_millis();
+        let now = self.clock.monotonic_millis();
         let stat = match self.probe.stat(&job.path) {
             Ok(Some(stat)) if stat.size == job.size && stat.modified == job.modified => stat,
             _ => {
@@ -454,7 +482,7 @@ impl<R: TextRecognizer> Engine<R> {
             }
         }
         let modified = stat.map_or(0, |stat| stat.modified);
-        let now = self.clock.now_millis();
+        let now = self.clock.monotonic_millis();
         let mut queue = self.queue.borrow_mut();
         match queue.get_mut(&key(path)) {
             // Already waiting: keep its history of looks and retries.
@@ -501,7 +529,7 @@ impl<R: TextRecognizer> Engine<R> {
         {
             return Ok(());
         }
-        let now = self.clock.now_millis();
+        let now = self.clock.monotonic_millis();
         queue.insert(
             key(path),
             Task {

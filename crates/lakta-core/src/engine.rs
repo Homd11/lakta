@@ -53,6 +53,12 @@ pub trait Clock {
     fn now_millis(&self) -> i64 {
         self.now() * 1000
     }
+    /// Milliseconds from some fixed start that never go backwards, for the
+    /// queue's due times: the wall clock can be set back, which would stall
+    /// every retry. The default is the wall clock, for fake clocks.
+    fn monotonic_millis(&self) -> i64 {
+        self.now_millis()
+    }
 }
 
 /// What every enabled OCR language found in one image.
@@ -1530,6 +1536,85 @@ mod tests {
         let hits = live.engine.search("invoice").unwrap();
         assert_eq!(paths(&hits), vec![BILL]);
         assert_eq!(hits[0].captured_at, T0, "captured_at is the modified time");
+    }
+
+    #[test]
+    fn next_due_says_how_long_until_the_queue_has_work() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 4000, T0);
+        assert_eq!(live.engine.next_due(), None, "nothing queued");
+
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        let first = live.engine.next_due().unwrap();
+        assert!(first <= std::time::Duration::from_secs(1), "{first:?}");
+
+        live.advance(1000);
+        assert_eq!(live.engine.next_due(), Some(std::time::Duration::ZERO));
+
+        live.run_for(5000);
+        assert_eq!(live.engine.next_due(), None, "all done");
+    }
+
+    #[test]
+    fn next_due_ignores_work_that_is_paused() {
+        let live = Live::new(FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice"));
+        live.disk.put(BILL, 4000, T0);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+
+        live.engine.pause();
+
+        assert_eq!(live.engine.next_due(), None);
+    }
+
+    /// A clock whose wall time the test can set backwards while the
+    /// monotonic time only moves forward.
+    #[derive(Clone)]
+    struct SplitClock {
+        wall: Rc<Cell<i64>>,
+        mono: Rc<Cell<i64>>,
+    }
+
+    impl Clock for SplitClock {
+        fn now(&self) -> i64 {
+            self.wall.get().div_euclid(1000)
+        }
+
+        fn utc_offset(&self) -> i32 {
+            CAIRO
+        }
+
+        fn now_millis(&self) -> i64 {
+            self.wall.get()
+        }
+
+        fn monotonic_millis(&self) -> i64 {
+            self.mono.get()
+        }
+    }
+
+    #[test]
+    fn a_wall_clock_that_steps_back_does_not_stall_the_queue() {
+        let clock = SplitClock {
+            wall: Rc::new(Cell::new(NOW * 1000)),
+            mono: Rc::new(Cell::new(0)),
+        };
+        let disk = FakeDisk::default();
+        disk.put(BILL, 4000, T0);
+        let ocr = FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice");
+        let engine = Engine::open_in_memory(ocr, clock.clone())
+            .unwrap()
+            .with_probe(disk);
+        engine.file_changed(Path::new(BILL)).unwrap();
+
+        // The user sets the clock back an hour; real time keeps passing.
+        clock.wall.set(clock.wall.get() - 3_600_000);
+        let mut outcomes = Vec::new();
+        for _ in 0..20 {
+            clock.mono.set(clock.mono.get() + 250);
+            outcomes.extend(engine.process_due().unwrap());
+        }
+
+        assert_eq!(outcomes, vec![indexed(BILL)]);
     }
 
     #[test]

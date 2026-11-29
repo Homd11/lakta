@@ -112,6 +112,22 @@ fn the_windows_clock_reports_a_real_time_zone_offset() {
 }
 
 #[test]
+fn the_windows_clock_has_a_monotonic_time_apart_from_the_wall_clock() {
+    use lakta_core::engine::Clock;
+
+    let clock = system::WindowsClock;
+    let before = clock.monotonic_millis();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let after = clock.monotonic_millis();
+
+    assert!(after - before >= 25, "{before} -> {after}");
+    assert!(
+        after < clock.now_millis() / 2,
+        "counts from startup, not 1970"
+    );
+}
+
+#[test]
 fn the_windows_clock_tells_the_current_time() {
     use lakta_core::engine::Clock;
 
