@@ -2338,7 +2338,8 @@ mod tests {
     fn a_pool_of_workers_indexes_the_backlog_through_pump() {
         let live = Live::new(FakeOcr::new(&["en-US"]));
         for i in 0..20 {
-            live.disk.put(&format!(r"C:\Shots\old{i:02}.png"), 100, T0 + i);
+            live.disk
+                .put(&format!(r"C:\Shots\old{i:02}.png"), 100, T0 + i);
         }
         live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
         let pool = crate::pool::WorkerPool::start(3, || Ok(FakeOcr::new(&["en-US"]))).unwrap();

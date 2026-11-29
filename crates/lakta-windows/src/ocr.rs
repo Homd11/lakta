@@ -11,6 +11,9 @@ use windows::Media::Ocr::OcrEngine;
 use windows::Security::Cryptography::CryptographicBuffer;
 use windows::Storage::{FileAccessMode, StorageFile};
 use windows::System::UserProfile::GlobalizationPreferences;
+use windows::Win32::System::Threading::{
+    GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+};
 use windows::core::HSTRING;
 
 use lakta_core::engine::{Recognized, TextRecognizer};
@@ -97,6 +100,23 @@ impl TextRecognizer for WindowsRecognizer {
             words: output.words,
         })
     }
+}
+
+/// A recognizer for an OCR worker thread: call it on the worker's own thread.
+///
+/// It also lowers that thread's priority (CPU, disk and memory) to
+/// "background", so indexing a big backlog never makes the PC feel slow.
+/// Windows OCR objects belong to the thread that made them, so each worker
+/// builds its own and reuses it for every image.
+pub fn background_recognizer(
+    languages: &[String],
+) -> std::result::Result<WindowsRecognizer, String> {
+    // SAFETY: both calls only act on the calling thread.
+    unsafe {
+        // Best effort: a refusal just means the worker runs at normal priority.
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+    }
+    WindowsRecognizer::new(languages).map_err(|error| error.to_string())
 }
 
 /// An OCR engine for one language.
