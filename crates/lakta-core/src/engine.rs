@@ -2335,6 +2335,35 @@ mod tests {
     }
 
     #[test]
+    fn a_pool_of_workers_indexes_the_backlog_through_pump() {
+        let live = Live::new(FakeOcr::new(&["en-US"]));
+        for i in 0..20 {
+            live.disk.put(&format!(r"C:\Shots\old{i:02}.png"), 100, T0 + i);
+        }
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+        let pool = crate::pool::WorkerPool::start(3, || Ok(FakeOcr::new(&["en-US"]))).unwrap();
+
+        let mut indexed_files = 0;
+        for _ in 0..400 {
+            live.advance(250);
+            let outcomes =
+                crate::pool::pump(&live.engine, &pool, std::time::Duration::from_millis(5))
+                    .unwrap();
+            indexed_files += outcomes
+                .iter()
+                .filter(|outcome| matches!(outcome, Outcome::Indexed(_)))
+                .count();
+            assert!(live.engine.status().in_flight <= 3);
+            if live.engine.status().backlog_done == 20 {
+                break;
+            }
+        }
+
+        assert_eq!(indexed_files, 20);
+        assert_eq!(live.engine.status().backlog_total, 20);
+    }
+
+    #[test]
     fn the_index_survives_reopening() {
         let dir = TempDir::new("lakta-engine");
         let db = dir.join("lakta.db");

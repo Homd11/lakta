@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use crate::engine::{Job, JobResult, TextRecognizer};
+use crate::engine::{Engine, EngineError, Job, JobResult, Outcome, TextRecognizer};
 
 /// How many OCR workers to run on a PC with `logical_cores` cores: half the
 /// cores, at least 1 and at most 4. From the ticket 01 benchmark: that is
@@ -111,6 +111,35 @@ impl WorkerPool {
     }
 }
 
+/// One turn of the engine thread's loop: stores the results that are back,
+/// then keeps every worker busy with the engine's next jobs (at most one per
+/// worker in flight, so a new screenshot never waits behind queued backlog).
+/// Waits up to `wait` for a result when nothing else is ready. Returns what
+/// happened, for reporting.
+pub fn pump<R: TextRecognizer>(
+    engine: &Engine<R>,
+    pool: &WorkerPool,
+    wait: Duration,
+) -> Result<Vec<Outcome>, EngineError> {
+    let mut outcomes = Vec::new();
+    let mut wait = if engine.status().in_flight > 0 {
+        wait
+    } else {
+        Duration::ZERO
+    };
+    while let Some(finished) = pool.recv_timeout(wait) {
+        outcomes.extend(engine.complete_job(finished)?);
+        wait = Duration::ZERO;
+    }
+    while engine.status().in_flight < pool.workers() {
+        let next = engine.next_job()?;
+        outcomes.extend(next.outcomes);
+        let Some(job) = next.job else { break };
+        pool.submit(job);
+    }
+    Ok(outcomes)
+}
+
 impl Drop for WorkerPool {
     fn drop(&mut self) {
         // Closing the job channel ends each worker's loop after its current image.
@@ -121,6 +150,7 @@ impl Drop for WorkerPool {
     }
 }
 
+#[cfg(test)]
 mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
