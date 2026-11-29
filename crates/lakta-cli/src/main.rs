@@ -572,7 +572,7 @@ fn search(query: &str, db: Option<PathBuf>) -> Result<()> {
     for hit in &hits {
         println!(
             "{}  {}",
-            local_time(hit.captured_at, WindowsClock.utc_offset()),
+            local_time(hit.captured_at, WindowsClock.utc_offset_at(hit.captured_at)),
             hit.path.display()
         );
         if let Some(snippet) = &hit.snippet {

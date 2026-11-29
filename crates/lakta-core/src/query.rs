@@ -81,8 +81,8 @@ const DATE_WORDS: &[(&str, Span)] = &[
 const DAY: i64 = 86_400;
 
 /// Parses `text` typed at `now` (Unix seconds) by a user whose local time is
-/// `utc_offset` seconds ahead of UTC.
-pub fn parse(text: &str, now: i64, utc_offset: i32) -> Query {
+/// `offset_at(t)` seconds ahead of UTC at Unix second `t`.
+pub fn parse(text: &str, now: i64, offset_at: impl Fn(i64) -> i32) -> Query {
     let normalized = normalize(text);
     let tokens: Vec<&str> = normalized.split_whitespace().collect();
 
@@ -111,7 +111,7 @@ pub fn parse(text: &str, now: i64, utc_offset: i32) -> Query {
         });
         if let Some((words, span)) = matched {
             if query.range.is_none() {
-                query.range = Some(span_range(*span, now, utc_offset));
+                query.range = Some(span_range(*span, now, &offset_at));
             }
             index += words.len();
             continue;
@@ -132,8 +132,8 @@ pub fn parse(text: &str, now: i64, utc_offset: i32) -> Query {
 }
 
 /// The Unix-second range for `span`, in the user's local days.
-fn span_range(span: Span, now: i64, utc_offset: i32) -> DateRange {
-    let offset = i64::from(utc_offset);
+fn span_range(span: Span, now: i64, offset_at: &impl Fn(i64) -> i32) -> DateRange {
+    let offset = i64::from(offset_at(now));
     let today = (now + offset).div_euclid(DAY);
     let (year, month, _) = civil_from_days(today);
     let first_of_month = days_from_civil(year, month, 1);
@@ -156,9 +156,17 @@ fn span_range(span: Span, now: i64, utc_offset: i32) -> DateRange {
         }
     };
     DateRange {
-        start: start_day * DAY - offset,
-        end: end_day * DAY - offset,
+        start: local_midnight(start_day, offset_at, offset),
+        end: local_midnight(end_day, offset_at, offset),
     }
+}
+
+/// The Unix second at which local day `day` begins. The offset can differ
+/// from the offset at `now` when a clock change lies between, so guess with
+/// `guess_offset` and correct once with the offset in effect at the guess.
+fn local_midnight(day: i64, offset_at: &impl Fn(i64) -> i32, guess_offset: i64) -> i64 {
+    let guess = day * DAY - guess_offset;
+    day * DAY - i64::from(offset_at(guess))
 }
 
 /// Days since 1970-01-01 for a calendar date (proleptic Gregorian).
@@ -203,6 +211,52 @@ mod tests {
     /// Cairo in winter: UTC+2.
     const OFFSET: i32 = 2 * 3600;
 
+    fn fixed(_: i64) -> i32 {
+        OFFSET
+    }
+
+    /// Unix seconds for UTC date and time.
+    fn utc(year: i64, month: u32, day: u32, hour: i64) -> i64 {
+        days_from_civil(year, month, day) * 86_400 + hour * 3600
+    }
+
+    /// Cairo with summer time: UTC+3 from 2026-04-24 00:00 local until
+    /// 2026-10-30 00:00 local, UTC+2 otherwise.
+    fn summer_time(t: i64) -> i32 {
+        if (utc(2026, 4, 23, 22)..utc(2026, 10, 29, 21)).contains(&t) {
+            3 * 3600
+        } else {
+            2 * 3600
+        }
+    }
+
+    #[test]
+    fn a_day_that_starts_before_a_clock_change_uses_the_old_offset() {
+        // Now is 10:00 local (+3) on the first summer day, which began at
+        // local midnight in winter time.
+        let now = utc(2026, 4, 24, 7);
+
+        let today = parse("today", now, summer_time).range;
+        let yesterday = parse("yesterday", now, summer_time).range;
+
+        assert_eq!(today, range(utc(2026, 4, 23, 22), utc(2026, 4, 24, 21)));
+        assert_eq!(yesterday, range(utc(2026, 4, 22, 22), utc(2026, 4, 23, 22)));
+    }
+
+    #[test]
+    fn last_month_spans_clock_changes_at_each_end() {
+        // In May, last month (April) starts in winter time, ends in summer.
+        assert_eq!(
+            parse("last month", utc(2026, 5, 10, 9), summer_time).range,
+            range(utc(2026, 3, 31, 22), utc(2026, 4, 30, 21))
+        );
+        // In November, last month (October) starts in summer, ends in winter.
+        assert_eq!(
+            parse("last month", utc(2026, 11, 5, 9), summer_time).range,
+            range(utc(2026, 9, 30, 21), utc(2026, 10, 31, 22))
+        );
+    }
+
     /// Unix seconds for a local date and time at OFFSET.
     fn local(year: i64, month: u32, day: u32, hour: i64) -> i64 {
         days_from_civil(year, month, day) * 86_400 + hour * 3600 - i64::from(OFFSET)
@@ -230,7 +284,7 @@ mod tests {
 
     #[test]
     fn splits_terms_into_long_and_short() {
-        let query = parse("Invoice IP 4512 ok", now(), OFFSET);
+        let query = parse("Invoice IP 4512 ok", now(), fixed);
 
         assert_eq!(query.long_terms, vec!["invoice", "4512"]);
         assert_eq!(query.short_terms, vec!["ip", "ok"]);
@@ -239,7 +293,7 @@ mod tests {
 
     #[test]
     fn normalizes_terms() {
-        let query = parse("إيصال ٣٤٥", now(), OFFSET);
+        let query = parse("إيصال ٣٤٥", now(), fixed);
 
         assert_eq!(query.long_terms, vec!["ايصال", "345"]);
     }
@@ -247,7 +301,7 @@ mod tests {
     #[test]
     fn repeated_terms_are_kept_once() {
         assert_eq!(
-            parse("error ERROR", now(), OFFSET).long_terms,
+            parse("error ERROR", now(), fixed).long_terms,
             vec!["error"]
         );
     }
@@ -257,7 +311,7 @@ mod tests {
         let today = range(local(2026, 11, 28, 0), local(2026, 11, 29, 0));
 
         for word in ["today", "Today", "اليوم", "النهارده", "النهاردة"] {
-            let query = parse(word, now(), OFFSET);
+            let query = parse(word, now(), fixed);
             assert_eq!(query.range, today, "{word}");
             assert!(
                 query.long_terms.is_empty() && query.short_terms.is_empty(),
@@ -271,7 +325,7 @@ mod tests {
         let yesterday = range(local(2026, 11, 27, 0), local(2026, 11, 28, 0));
 
         for word in ["yesterday", "امبارح", "أمس", "امس"] {
-            assert_eq!(parse(word, now(), OFFSET).range, yesterday, "{word}");
+            assert_eq!(parse(word, now(), fixed).range, yesterday, "{word}");
         }
     }
 
@@ -281,7 +335,7 @@ mod tests {
 
         for phrase in ["this week", "الأسبوع ده", "الاسبوع ده", "هذا الأسبوع"]
         {
-            assert_eq!(parse(phrase, now(), OFFSET).range, this_week, "{phrase}");
+            assert_eq!(parse(phrase, now(), fixed).range, this_week, "{phrase}");
         }
     }
 
@@ -291,7 +345,7 @@ mod tests {
 
         for phrase in ["last week", "الأسبوع اللي فات", "الأسبوع الماضي"]
         {
-            assert_eq!(parse(phrase, now(), OFFSET).range, last_week, "{phrase}");
+            assert_eq!(parse(phrase, now(), fixed).range, last_week, "{phrase}");
         }
     }
 
@@ -300,7 +354,7 @@ mod tests {
         let this_month = range(local(2026, 11, 1, 0), local(2026, 11, 29, 0));
 
         for phrase in ["this month", "الشهر ده", "هذا الشهر"] {
-            assert_eq!(parse(phrase, now(), OFFSET).range, this_month, "{phrase}");
+            assert_eq!(parse(phrase, now(), fixed).range, this_month, "{phrase}");
         }
     }
 
@@ -309,18 +363,18 @@ mod tests {
         let january = local(2027, 1, 10, 9);
 
         assert_eq!(
-            parse("last month", january, OFFSET).range,
+            parse("last month", january, fixed).range,
             range(local(2026, 12, 1, 0), local(2027, 1, 1, 0))
         );
         assert_eq!(
-            parse("الشهر اللي فات", january, OFFSET).range,
+            parse("الشهر اللي فات", january, fixed).range,
             range(local(2026, 12, 1, 0), local(2027, 1, 1, 0))
         );
     }
 
     #[test]
     fn date_words_combine_with_search_terms() {
-        let query = parse("invoice امبارح IP", now(), OFFSET);
+        let query = parse("invoice امبارح IP", now(), fixed);
 
         assert_eq!(query.long_terms, vec!["invoice"]);
         assert_eq!(query.short_terms, vec!["ip"]);
@@ -333,7 +387,7 @@ mod tests {
     #[test]
     fn a_word_that_only_starts_a_phrase_stays_a_term() {
         // "last" alone is not a date; "week" alone is not either.
-        let query = parse("last error week", now(), OFFSET);
+        let query = parse("last error week", now(), fixed);
 
         assert_eq!(query.long_terms, vec!["last", "error", "week"]);
         assert_eq!(query.range, None);
@@ -341,7 +395,7 @@ mod tests {
 
     #[test]
     fn an_empty_query_is_empty() {
-        assert!(parse("   ", now(), OFFSET).is_empty());
-        assert!(!parse("today", now(), OFFSET).is_empty());
+        assert!(parse("   ", now(), fixed).is_empty());
+        assert!(!parse("today", now(), fixed).is_empty());
     }
 }

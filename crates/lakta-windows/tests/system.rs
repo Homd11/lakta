@@ -122,3 +122,26 @@ fn the_windows_clock_tells_the_current_time() {
 
     assert!((system::WindowsClock.now() - system_now).abs() <= 2);
 }
+
+#[test]
+fn the_offset_now_is_the_current_offset() {
+    use lakta_core::engine::Clock;
+
+    let clock = system::WindowsClock;
+
+    assert_eq!(clock.utc_offset_at(clock.now()), clock.utc_offset());
+}
+
+#[test]
+fn offsets_in_january_and_july_are_real_time_zone_offsets() {
+    use lakta_core::engine::Clock;
+
+    // 2025-01-15 and 2025-07-15 at noon UTC. CI runners may be on UTC, so
+    // the two aren't required to differ.
+    for time in [1_736_942_400, 1_752_580_800] {
+        let offset = system::WindowsClock.utc_offset_at(time);
+
+        assert!((-12 * 3600..=14 * 3600).contains(&offset), "offset {offset}");
+        assert_eq!(offset % 900, 0, "offset {offset}");
+    }
+}

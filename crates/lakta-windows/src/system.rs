@@ -60,20 +60,51 @@ impl lakta_core::engine::Clock for WindowsClock {
     }
 
     fn utc_offset(&self) -> i32 {
-        use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+        self.utc_offset_at(self.now())
+    }
 
-        // TIME_ZONE_ID_DAYLIGHT (in SystemServices; not worth another feature).
-        const DAYLIGHT: u32 = 2;
-
-        let mut zone = TIME_ZONE_INFORMATION::default();
-        // SAFETY: `zone` is a valid, writable TIME_ZONE_INFORMATION.
-        let state = unsafe { GetTimeZoneInformation(&mut zone) };
-        // Windows' biases are minutes to *add* to local time to get UTC.
-        let bias = if state == DAYLIGHT {
-            zone.Bias + zone.DaylightBias
-        } else {
-            zone.Bias + zone.StandardBias
+    fn utc_offset_at(&self, unix_secs: i64) -> i32 {
+        use lakta_core::query::{civil_from_days, days_from_civil};
+        use windows::Win32::Foundation::SYSTEMTIME;
+        use windows::Win32::System::Time::{
+            DYNAMIC_TIME_ZONE_INFORMATION, GetDynamicTimeZoneInformation,
+            SystemTimeToTzSpecificLocalTimeEx,
         };
-        -bias * 60
+
+        let days = unix_secs.div_euclid(86_400);
+        let second_of_day = unix_secs.rem_euclid(86_400);
+        let (year, month, day) = civil_from_days(days);
+        let utc = SYSTEMTIME {
+            wYear: year as u16,
+            wMonth: month as u16,
+            wDay: day as u16,
+            wHour: (second_of_day / 3600) as u16,
+            wMinute: (second_of_day % 3600 / 60) as u16,
+            wSecond: (second_of_day % 60) as u16,
+            ..SYSTEMTIME::default()
+        };
+
+        let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
+        let mut local = SYSTEMTIME::default();
+        // SAFETY: all pointers are valid for the calls. The dynamic zone
+        // carries the per-year daylight-saving rules, so past years use the
+        // rules that applied then (Egypt's changed in 2023).
+        let converted = unsafe {
+            GetDynamicTimeZoneInformation(&mut zone);
+            SystemTimeToTzSpecificLocalTimeEx(Some(&zone), &utc, &mut local)
+        };
+        if converted.is_err() {
+            return 0;
+        }
+        let local_days = days_from_civil(
+            i64::from(local.wYear),
+            u32::from(local.wMonth),
+            u32::from(local.wDay),
+        );
+        let local_secs = local_days * 86_400
+            + i64::from(local.wHour) * 3600
+            + i64::from(local.wMinute) * 60
+            + i64::from(local.wSecond);
+        (local_secs - unix_secs) as i32
     }
 }

@@ -43,6 +43,11 @@ pub trait Clock {
     fn now(&self) -> i64;
     /// How many seconds local time is ahead of UTC.
     fn utc_offset(&self) -> i32;
+    /// The offset in effect at Unix second `unix_secs`: it changes with
+    /// daylight saving, so old screenshots need their own date's offset.
+    fn utc_offset_at(&self, _unix_secs: i64) -> i32 {
+        self.utc_offset()
+    }
     /// Now, in Unix milliseconds: retry delays are shorter than a second.
     fn now_millis(&self) -> i64 {
         self.now() * 1000
@@ -285,7 +290,7 @@ impl<R: TextRecognizer> Engine<R> {
     /// shorter ones as whole words. Date words filter by when the
     /// screenshot was taken. An empty query lists recent screenshots.
     pub fn search(&self, text: &str) -> Result<Vec<Hit>> {
-        let query = parse(text, self.clock.now(), self.clock.utc_offset());
+        let query = parse(text, self.clock.now(), |t| self.clock.utc_offset_at(t));
         let ranked = !query.long_terms.is_empty();
 
         let mut sql = String::from("SELECT s.path, s.text, s.captured_at ");
