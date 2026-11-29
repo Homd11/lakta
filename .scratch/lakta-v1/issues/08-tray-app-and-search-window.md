@@ -30,6 +30,10 @@
 
 - **Thread safety:** `Engine` is `!Send`, because its boxed `Clock` and `FileProbe` lack `Send` bounds and it uses `RefCell`. Add `+ Send` (the test fakes move from `Rc` to `Arc`) so the engine can live in Tauri state behind a `Mutex`.
 - **Keep OCR off the search thread** (see ticket 07), so typing stays under the 100 ms target while indexing runs.
+- **Make word-start matching fast (from ticket 06b).** Ticket 06b filters trigram candidates in Rust to enforce word-start matching for Latin terms. On the author's real index (about 3,000 screenshots), `play` went from 73 ms to 234 ms, which already misses the 100 ms target.
+  - **Fix:** query the `search_words` FTS5 table (unicode61 tokens) with a prefix query (`"play"*`) for Latin terms. That's word-start matching, served from the index.
+  - **Keep** trigram matching for Arabic and digit terms.
+  - **Verify** on a copy of a real index.
 - **Scheduling:**
   - Use a monotonic clock for the queue's due times; a wall-clock step backwards currently stalls retries.
   - Add an engine `next_due()` so the idle loop can block instead of waking 10 times a second.
