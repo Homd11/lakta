@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
 use notify::event::{ModifyKind, RenameMode};
@@ -27,6 +27,21 @@ pub enum FileEvent {
     /// watched folder): liveness there comes from `WatchedFolders::check`.
     /// This is for backends that do.
     Error(String),
+    /// Somebody called [`Waker::wake`]: nothing happened to any file, a
+    /// blocked wait just has something else to look at.
+    Wake,
+}
+
+/// Ends a [`WatchedFolders::recv_timeout`] wait early, from any thread.
+#[derive(Debug, Clone)]
+pub struct Waker(Sender<FileEvent>);
+
+impl Waker {
+    /// Makes the waiting (or next) `recv_timeout` return `FileEvent::Wake`.
+    pub fn wake(&self) {
+        // The receiver is gone only while shutting down.
+        let _ = self.0.send(FileEvent::Wake);
+    }
 }
 
 /// What waiting for the next event produced.
@@ -45,14 +60,17 @@ pub struct FolderWatcher {
     // Dropping the watcher stops the OS notifications.
     watcher: Option<RecommendedWatcher>,
     events: Receiver<FileEvent>,
+    // Kept so `waker` can hand out copies. A real watcher therefore never
+    // reports `Disconnected` (a dead OS callback goes unnoticed); the
+    // `from_events` test seam, which has no waker, still does.
+    wake: Option<Sender<FileEvent>>,
 }
 
 impl FolderWatcher {
     /// Starts watching `folders`. Each must exist.
     pub fn start(folders: &[PathBuf]) -> Result<Self> {
-        // The only sender lives in the OS callback: if that dies, the channel
-        // disconnects and `recv_timeout` says so.
         let (sender, events) = channel();
+        let wake = sender.clone();
         let mut watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
             for translated in translate_result(result) {
                 // The receiver is gone only while shutting down.
@@ -65,6 +83,7 @@ impl FolderWatcher {
         Ok(Self {
             watcher: Some(watcher),
             events,
+            wake: Some(wake),
         })
     }
 
@@ -75,6 +94,7 @@ impl FolderWatcher {
         Self {
             watcher: None,
             events,
+            wake: None,
         }
     }
 
@@ -95,6 +115,12 @@ impl FolderWatcher {
             // dropped the watch.
             let _ = watcher.unwatch(folder);
         }
+    }
+
+    /// A handle that ends a wait early. `None` for a watcher without an OS
+    /// source.
+    pub fn waker(&self) -> Option<Waker> {
+        self.wake.clone().map(Waker)
     }
 
     /// Waits up to `timeout` for the next event.
@@ -204,6 +230,11 @@ impl WatchedFolders {
     /// The folders that don't exist yet.
     pub fn missing(&self) -> &[PathBuf] {
         &self.missing
+    }
+
+    /// A handle that ends a wait early, e.g. when a pause request arrives.
+    pub fn waker(&self) -> Option<Waker> {
+        self.watcher.waker()
     }
 
     /// Waits up to `timeout` for the next event.

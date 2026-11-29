@@ -3,8 +3,13 @@
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicI32, Ordering};
 
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetMessageW, MSG, PostThreadMessageW, WM_HOTKEY, WM_QUIT,
 };
 
 /// A global hotkey: Win32 `MOD_*` modifier bits plus a virtual-key code.
@@ -48,6 +53,59 @@ pub fn register(hotkey: Hotkey) -> Option<Registration> {
         id,
         _thread_bound: PhantomData,
     })
+}
+
+/// A hotkey that calls back when pressed, on a thread of its own with a
+/// message loop. Dropping it releases the hotkey and stops the thread.
+pub struct Listener {
+    thread_id: u32,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Registers `hotkey` and calls `on_press` (on the listener's thread) each
+/// time it is pressed. `None` if something else already owns the hotkey.
+pub fn listen(hotkey: Hotkey, on_press: impl Fn() + Send + 'static) -> Option<Listener> {
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Option<u32>>();
+    let handle = std::thread::spawn(move || {
+        // Windows ties the hotkey to this thread, so it is registered here
+        // and lives exactly as long as the loop below.
+        let Some(registration) = register(hotkey) else {
+            let _ = ready_tx.send(None);
+            return;
+        };
+        // SAFETY: plain query of the calling thread's id.
+        let _ = ready_tx.send(Some(unsafe { GetCurrentThreadId() }));
+        let mut message = MSG::default();
+        // SAFETY: `message` is valid for the call; `GetMessageW` returns 0
+        // on WM_QUIT and -1 on error, and both end the loop.
+        while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
+            if message.message == WM_HOTKEY {
+                on_press();
+            }
+        }
+        drop(registration);
+    });
+    match ready_rx.recv() {
+        Ok(Some(thread_id)) => Some(Listener {
+            thread_id,
+            handle: Some(handle),
+        }),
+        _ => {
+            let _ = handle.join();
+            None
+        }
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        // SAFETY: posting WM_QUIT to a thread id is always allowed; if the
+        // thread is already gone the call just fails.
+        let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 /// Whether `hotkey` could be registered right now. Registers and releases it.

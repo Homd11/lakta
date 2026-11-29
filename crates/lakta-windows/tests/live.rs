@@ -90,7 +90,7 @@ fn wait_for(
 fn is_about(event: &FileEvent, path: &Path) -> bool {
     match event {
         FileEvent::Changed(p) | FileEvent::Removed(p) => p == path,
-        FileEvent::Error(_) => false,
+        FileEvent::Error(_) | FileEvent::Wake => false,
     }
 }
 
@@ -394,4 +394,23 @@ fn the_same_bytes_hash_the_same_and_different_bytes_differ() {
     assert_eq!(hash(&a), hash(&copy));
     assert_ne!(hash(&a), hash(&other));
     assert!(WindowsFiles.content_hash(&dir.join("missing.png")).is_err());
+}
+
+#[test]
+fn a_waker_ends_an_idle_wait_early() {
+    let dir = common::temp_dir("watch-wake");
+    let watcher = WatchedFolders::start(&[dir.to_path_buf()]).unwrap();
+    let waker = watcher.waker().unwrap();
+
+    let waiting = std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        let poll = watcher.recv_timeout(Duration::from_secs(30));
+        (poll, started.elapsed())
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    waker.wake();
+
+    let (poll, waited) = waiting.join().unwrap();
+    assert_eq!(poll, Poll::Event(FileEvent::Wake));
+    assert!(waited < Duration::from_secs(5), "waited {waited:?}");
 }

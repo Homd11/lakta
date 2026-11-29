@@ -526,6 +526,7 @@ fn run(folders: Vec<PathBuf>, db: Option<PathBuf>, workers: Option<usize>) -> Re
             match poll {
                 Poll::Event(FileEvent::Changed(path)) => engine.file_changed(&path)?,
                 Poll::Event(FileEvent::Removed(path)) => engine.file_removed(&path)?,
+                Poll::Event(FileEvent::Wake) => {}
                 Poll::Event(FileEvent::Error(message)) => {
                     // The Windows backend doesn't report errors today, but
                     // another one may: events may have been missed, so look

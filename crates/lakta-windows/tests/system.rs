@@ -164,3 +164,22 @@ fn offsets_in_january_and_july_are_real_time_zone_offsets() {
         assert_eq!(offset % 900, 0, "offset {offset}");
     }
 }
+
+#[test]
+fn a_listening_hotkey_is_held_until_it_is_dropped() {
+    if skip_hotkey_tests_on_ci() {
+        return;
+    }
+    let listener = hotkey::listen(unusual(21), || {}).expect("first listener");
+
+    assert!(!hotkey::is_available(unusual(21)));
+    assert!(hotkey::listen(unusual(21), || {}).is_none());
+    drop(listener);
+    assert!(hotkey::is_available(unusual(21)));
+}
+
+#[test]
+fn the_taskbar_theme_can_be_read() {
+    // Either answer is fine; reading it must not fail or panic.
+    let _ = system::taskbar_uses_light_theme();
+}
