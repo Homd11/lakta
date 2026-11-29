@@ -2409,6 +2409,13 @@ mod tests {
     }
 
     #[test]
+    fn a_searcher_can_move_between_threads() {
+        // The app keeps it in Tauri state, which needs `Send`.
+        fn assert_send<T: Send>() {}
+        assert_send::<Searcher>();
+    }
+
+    #[test]
     fn a_searcher_on_a_missing_index_fails_without_creating_one() {
         let dir = TempDir::new("lakta-searcher-missing");
         let db = dir.join("lakta.db");

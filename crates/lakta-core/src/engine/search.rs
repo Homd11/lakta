@@ -34,13 +34,13 @@ pub struct Screenshot {
 /// Searches the index on its own read-only connection.
 pub struct Searcher {
     db: Connection,
-    clock: Box<dyn Clock>,
+    clock: Box<dyn Clock + Send>,
 }
 
 impl Searcher {
     /// Opens the existing index at `path` read-only. Fails, creating nothing,
     /// when there is no index yet.
-    pub fn open(path: &Path, clock: impl Clock + 'static) -> Result<Self> {
+    pub fn open(path: &Path, clock: impl Clock + Send + 'static) -> Result<Self> {
         let db = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
