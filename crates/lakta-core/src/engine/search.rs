@@ -1,0 +1,280 @@
+//! Searching the index, on any connection: the engine's own, or a read-only
+//! one (`Searcher`) so typing never waits behind indexing.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::types::Value;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params_from_iter};
+
+use super::{
+    Boundary, Clock, Hit, MAX_RESULTS, Result, is_word_start_term, matching_line, occurrences, rank,
+};
+use crate::normalize::normalize;
+use crate::ocr_merge::Word;
+use crate::query::{Query, parse};
+
+/// How long a connection waits for the other one's write lock.
+pub(super) const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How many hits of a search come with their word marks already; the rest
+/// are fetched with `Searcher::marks` when they scroll into view.
+const INLINE_MARKS: usize = 40;
+
+/// An indexed screenshot's file and size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Screenshot {
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+    /// The file's modified time when it was read, in Unix milliseconds.
+    pub modified: i64,
+}
+
+/// Searches the index on its own read-only connection.
+pub struct Searcher {
+    db: Connection,
+    clock: Box<dyn Clock>,
+}
+
+impl Searcher {
+    /// Opens the existing index at `path` read-only. Fails, creating nothing,
+    /// when there is no index yet.
+    pub fn open(path: &Path, clock: impl Clock + 'static) -> Result<Self> {
+        let db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        db.busy_timeout(BUSY_TIMEOUT)?;
+        Ok(Self {
+            db,
+            clock: Box::new(clock),
+        })
+    }
+
+    /// Screenshots matching what the user typed, best first (at most 200).
+    /// Matches and ranks exactly like `Engine::search`.
+    pub fn search(&self, text: &str) -> Result<Vec<Hit>> {
+        search(&self.db, &*self.clock, text, MAX_RESULTS)
+    }
+
+    /// The newest indexed screenshots, at most `limit`, with empty marks.
+    pub fn recent(&self, limit: usize) -> Result<Vec<Hit>> {
+        search(&self.db, &*self.clock, "", limit as i64)
+    }
+
+    /// Where the words matching `text` sit in each of the screenshots `ids`,
+    /// as `[x, y, w, h]` fractions of the image. Ids that are not indexed are
+    /// left out.
+    pub fn marks(&self, text: &str, ids: &[i64]) -> Result<Vec<(i64, Vec<[f32; 4]>)>> {
+        marks(&self.db, &*self.clock, text, ids)
+    }
+
+    /// The file behind an indexed screenshot, or `None`: the app serves only
+    /// files that are in the index.
+    pub fn screenshot(&self, id: i64) -> Result<Option<Screenshot>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT path, width, height, modified FROM screenshot
+                 WHERE id = ?1 AND status = 'indexed'",
+                [id],
+                |row| {
+                    Ok(Screenshot {
+                        path: PathBuf::from(row.get::<_, String>(0)?),
+                        width: row.get(1)?,
+                        height: row.get(2)?,
+                        modified: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+}
+
+/// Every term must match: Latin terms of 3+ characters at the start of a
+/// word, other long terms (Arabic, digits) anywhere, short ones as whole
+/// words. Date words filter by when the screenshot was taken. An empty query
+/// lists recent screenshots.
+pub(super) fn search(
+    db: &Connection,
+    clock: &dyn Clock,
+    text: &str,
+    limit: i64,
+) -> Result<Vec<Hit>> {
+    let query = parse(text, clock.now(), |t| clock.utc_offset_at(t));
+    let (latin, other): (Vec<String>, Vec<String>) = query
+        .long_terms
+        .iter()
+        .cloned()
+        .partition(|term| is_word_start_term(term));
+    // The whole-word index answers Latin prefixes and short terms; the
+    // trigram index answers everything else.
+    let words_expression = words_expression(&latin, &query.short_terms);
+
+    let mut values: Vec<Value> = Vec::new();
+    let mut sql = String::from("SELECT s.id, s.path, s.text, s.captured_at, s.width, s.height ");
+    let order;
+    if !other.is_empty() {
+        sql.push_str(
+            "FROM search_index JOIN screenshot s ON s.id = search_index.rowid
+             WHERE search_index MATCH ? AND s.status = 'indexed'",
+        );
+        values.push(super::fts_expression(&other).into());
+        order = rank("search_index");
+        if let Some(expression) = &words_expression {
+            sql.push_str(
+                " AND s.id IN (SELECT rowid FROM search_words WHERE search_words MATCH ?)",
+            );
+            values.push(expression.clone().into());
+        }
+    } else if let Some(expression) = &words_expression {
+        sql.push_str(
+            "FROM search_words JOIN screenshot s ON s.id = search_words.rowid
+             WHERE search_words MATCH ? AND s.status = 'indexed'",
+        );
+        values.push(expression.clone().into());
+        order = rank("search_words");
+    } else {
+        // Files that failed to read have a record but nothing to show.
+        sql.push_str("FROM screenshot s WHERE s.status = 'indexed'");
+        order = String::new();
+    }
+    if let Some(range) = query.range {
+        sql.push_str(" AND s.captured_at >= ? AND s.captured_at < ?");
+        values.push(range.start.into());
+        values.push(range.end.into());
+    }
+    if order.is_empty() {
+        sql.push_str(" ORDER BY s.captured_at DESC");
+    } else {
+        sql.push_str(&format!(" ORDER BY {order}, s.captured_at DESC"));
+    }
+    sql.push_str(" LIMIT ?");
+    values.push(limit.into());
+
+    let mut statement = db.prepare(&sql)?;
+    let rows = statement.query_map(params_from_iter(values), |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, u32>(4)?,
+            row.get::<_, u32>(5)?,
+        ))
+    })?;
+
+    let mut hits = Vec::new();
+    for row in rows {
+        let (id, path, text, captured_at, width, height) = row?;
+        let (snippet, highlights) = match matching_line(&text, &query) {
+            Some((line, highlights)) => (Some(line), highlights),
+            None => (None, Vec::new()),
+        };
+        hits.push(Hit {
+            id,
+            path: PathBuf::from(path),
+            width,
+            height,
+            marks: None,
+            snippet,
+            highlights,
+            captured_at,
+        });
+    }
+
+    // Marks for the first hits now; the rest on request. Without terms there
+    // is nothing to mark.
+    let inline = if query.long_terms.is_empty() && query.short_terms.is_empty() {
+        hits.len()
+    } else {
+        INLINE_MARKS.min(hits.len())
+    };
+    for hit in &mut hits[..inline] {
+        hit.marks = Some(marks_of_screenshot(db, &query, hit.id)?);
+    }
+    Ok(hits)
+}
+
+/// The FTS5 expression for the whole-word index: Latin terms as prefixes
+/// (the start of a word), short terms exactly.
+fn words_expression(prefixes: &[String], whole: &[String]) -> Option<String> {
+    let quote = |term: &String| format!("\"{}\"", term.replace('"', "\"\""));
+    let parts: Vec<String> = prefixes
+        .iter()
+        .map(|term| format!("{}*", quote(term)))
+        .chain(whole.iter().map(quote))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+pub(super) fn marks(
+    db: &Connection,
+    clock: &dyn Clock,
+    text: &str,
+    ids: &[i64],
+) -> Result<Vec<(i64, Vec<[f32; 4]>)>> {
+    let query = parse(text, clock.now(), |t| clock.utc_offset_at(t));
+    let mut found = Vec::new();
+    for &id in ids {
+        let exists = db
+            .query_row(
+                "SELECT 1 FROM screenshot WHERE id = ?1 AND status = 'indexed'",
+                [id],
+                |_| Ok(()),
+            )
+            .optional()?;
+        if exists.is_some() {
+            found.push((id, marks_of_screenshot(db, &query, id)?));
+        }
+    }
+    Ok(found)
+}
+
+/// The boxes of the words of screenshot `id` that match `query`.
+fn marks_of_screenshot(db: &Connection, query: &Query, id: i64) -> Result<Vec<[f32; 4]>> {
+    if query.long_terms.is_empty() && query.short_terms.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (words, width, height): (String, f32, f32) = db.query_row(
+        "SELECT words, width, height FROM screenshot WHERE id = ?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    if width <= 0.0 || height <= 0.0 {
+        return Ok(Vec::new());
+    }
+    let words: Vec<Word> = serde_json::from_str(&words)?;
+    let fraction = |value: f32, whole: f32| (value / whole).clamp(0.0, 1.0);
+    Ok(words
+        .iter()
+        .filter(|word| word_matches(&word.text, query))
+        .map(|word| {
+            let rect = word.rect;
+            [
+                fraction(rect.x, width),
+                fraction(rect.y, height),
+                fraction(rect.width, width),
+                fraction(rect.height, height),
+            ]
+        })
+        .collect())
+}
+
+/// Whether one OCR word matches any term, by the same rules as a line. The
+/// word may carry punctuation (`invoice:`), so terms match inside it.
+fn word_matches(word: &str, query: &Query) -> bool {
+    let chars: Vec<char> = normalize(word).chars().collect();
+    query.long_terms.iter().any(|term| {
+        let boundary = if is_word_start_term(term) {
+            Boundary::WordStart
+        } else {
+            Boundary::Anywhere
+        };
+        !occurrences(&chars, term, boundary).is_empty()
+    }) || query
+        .short_terms
+        .iter()
+        .any(|term| !occurrences(&chars, term, Boundary::WholeWord).is_empty())
+}

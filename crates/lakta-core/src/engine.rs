@@ -7,16 +7,17 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
-use rusqlite::types::Value;
-use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::normalize::{normalize, normalize_with_map};
 use crate::ocr_merge::{EngineOutput, Word, merge};
-use crate::query::{Query, parse};
+use crate::query::Query;
 
 mod live;
+mod search;
 
 pub use live::{FileProbe, FileStat, Job, JobResult, Next, Outcome, Status, thousands};
+pub use search::{Screenshot, Searcher};
 
 /// What one OCR language recognized in one image.
 #[derive(Debug, Clone, PartialEq)]
@@ -100,9 +101,17 @@ pub enum EngineError {
 pub type Result<T> = std::result::Result<T, EngineError>;
 
 /// One search result.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Hit {
+    /// The screenshot's id in the index, for `Searcher::marks` and `screenshot`.
+    pub id: i64,
     pub path: PathBuf,
+    /// The image size in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// Where the matched words sit, as `[x, y, w, h]` fractions of the image.
+    /// `None` when not computed yet: ask `Searcher::marks`.
+    pub marks: Option<Vec<[f32; 4]>>,
     /// The line of screenshot text that matched, if the match was in the text.
     pub snippet: Option<String>,
     /// Where the query matched inside `snippet`, as character ranges
@@ -174,6 +183,8 @@ impl<R: TextRecognizer> Engine<R> {
     pub fn open(path: &Path, recognizer: R, clock: impl Clock + 'static) -> Result<Self> {
         let db = Connection::open(path)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
+        // A searcher on another connection reads while this one writes.
+        db.busy_timeout(search::BUSY_TIMEOUT)?;
         Self::with_connection(db, recognizer, Box::new(clock))
     }
 
@@ -334,93 +345,14 @@ impl<R: TextRecognizer> Engine<R> {
             .optional()?)
     }
 
-    /// Screenshots matching what the user typed, best first.
-    ///
-    /// Every term must match: terms of 3+ characters (English ones at the
-    /// start of a word, others anywhere),
-    /// shorter ones as whole words. Date words filter by when the
-    /// screenshot was taken. An empty query lists recent screenshots.
+    /// Screenshots matching what the user typed, best first. See [`Searcher`].
     pub fn search(&self, text: &str) -> Result<Vec<Hit>> {
-        let query = parse(text, self.clock.now(), |t| self.clock.utc_offset_at(t));
-        let ranked = !query.long_terms.is_empty();
+        search::search(&self.db, &*self.clock, text, MAX_RESULTS)
+    }
 
-        // Latin terms must start a word; the trigram index can't say, so the
-        // candidates are filtered here, before the cap.
-        let filtered = query.long_terms.iter().any(|term| is_word_start_term(term));
-        let mut sql = String::from("SELECT s.path, s.text, s.captured_at");
-        if filtered {
-            sql.push_str(
-                ", search_index.name || char(10) || search_index.folder || char(10)
-                 || search_index.body || char(10) || search_index.app || char(10)
-                 || search_index.title || char(10) || search_index.tags",
-            );
-        } else {
-            sql.push_str(", ''");
-        }
-        sql.push(' ');
-        let mut values: Vec<Value> = Vec::new();
-        if ranked {
-            sql.push_str(
-                "FROM search_index JOIN screenshot s ON s.id = search_index.rowid
-                 WHERE search_index MATCH ? AND s.status = 'indexed'",
-            );
-            values.push(fts_expression(&query.long_terms).into());
-        } else {
-            // Files that failed to read have a record but nothing to show.
-            sql.push_str("FROM screenshot s WHERE s.status = 'indexed'");
-        }
-        if !query.short_terms.is_empty() {
-            sql.push_str(
-                " AND s.id IN (SELECT rowid FROM search_words WHERE search_words MATCH ?)",
-            );
-            values.push(fts_expression(&query.short_terms).into());
-        }
-        if let Some(range) = query.range {
-            sql.push_str(" AND s.captured_at >= ? AND s.captured_at < ?");
-            values.push(range.start.into());
-            values.push(range.end.into());
-        }
-        if ranked {
-            sql.push_str(&format!(" ORDER BY {RANK}, s.captured_at DESC"));
-        } else {
-            sql.push_str(" ORDER BY s.captured_at DESC");
-        }
-        if !filtered {
-            sql.push_str(" LIMIT ?");
-            values.push(MAX_RESULTS.into());
-        }
-
-        let mut statement = self.db.prepare(&sql)?;
-        let rows = statement.query_map(params_from_iter(values), |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })?;
-
-        let mut hits = Vec::new();
-        for row in rows {
-            let (path, text, captured_at, fields) = row?;
-            if filtered && !starts_words(&fields, &query.long_terms) {
-                continue;
-            }
-            if hits.len() as i64 >= MAX_RESULTS {
-                break;
-            }
-            let (snippet, highlights) = match matching_line(&text, &query) {
-                Some((line, highlights)) => (Some(line), highlights),
-                None => (None, Vec::new()),
-            };
-            hits.push(Hit {
-                path: PathBuf::from(path),
-                snippet,
-                highlights,
-                captured_at,
-            });
-        }
-        Ok(hits)
+    /// Where the matched words sit in each of `ids`. See [`Searcher::marks`].
+    pub fn marks(&self, text: &str, ids: &[i64]) -> Result<Vec<(i64, Vec<[f32; 4]>)>> {
+        search::marks(&self.db, &*self.clock, text, ids)
     }
 }
 
@@ -438,10 +370,12 @@ fn name_and_folder(path: &Path) -> (String, String) {
     (name, folder)
 }
 
-/// Relevance, best first. Column weights, in schema order: name, folder,
-/// body, app, title, tags. A tag, the app or the window title is a stronger
-/// signal than the file name, which beats the OCR text.
-const RANK: &str = "bm25(search_index, 4.0, 1.0, 1.0, 5.0, 4.0, 8.0)";
+/// Relevance, best first, from FTS5 table `table`. Column weights, in schema
+/// order: name, folder, body, app, title, tags. A tag, the app or the window
+/// title is a stronger signal than the file name, which beats the OCR text.
+fn rank(table: &str) -> String {
+    format!("bm25({table}, 4.0, 1.0, 1.0, 5.0, 4.0, 8.0)")
+}
 
 /// An FTS5 expression requiring every term, each quoted as a literal.
 fn fts_expression(terms: &[String]) -> String {
@@ -509,16 +443,6 @@ enum Boundary {
 fn is_word_start_term(term: &str) -> bool {
     term.chars()
         .any(|c| c.is_ascii_alphabetic() || ('\u{00C0}'..='\u{024F}').contains(&c))
-}
-
-/// Whether every Latin-letter term starts a word somewhere in `fields`
-/// (normalized searchable text, one field per line).
-fn starts_words(fields: &str, terms: &[String]) -> bool {
-    let chars: Vec<char> = fields.chars().collect();
-    terms
-        .iter()
-        .filter(|term| is_word_start_term(term))
-        .all(|term| !occurrences(&chars, term, Boundary::WordStart).is_empty())
 }
 
 /// Where `term` occurs in `chars`, as character ranges, under `boundary`.
@@ -2373,6 +2297,208 @@ mod tests {
 
         assert_eq!(indexed_files, 20);
         assert_eq!(live.engine.status().backlog_total, 20);
+    }
+
+    // ---- The read-only searcher and word marks.
+
+    /// A file-backed index with a writer, plus a searcher on its own connection.
+    fn writer_and_searcher(ocr: FakeOcr, dir: &TempDir) -> (Engine<FakeOcr>, Searcher) {
+        let db = dir.join("lakta.db");
+        let engine = Engine::open(&db, ocr, fixed_clock()).unwrap();
+        let searcher = Searcher::open(&db, fixed_clock()).unwrap();
+        (engine, searcher)
+    }
+
+    #[test]
+    fn a_searcher_sees_what_the_writer_indexes_afterwards() {
+        let dir = TempDir::new("lakta-searcher");
+        let ocr = FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "Electricity invoice");
+        let (engine, searcher) = writer_and_searcher(ocr, &dir);
+        assert!(searcher.search("invoice").unwrap().is_empty());
+
+        engine.index_file(Path::new(BILL), NOW).unwrap();
+
+        let hits = searcher.search("invoice").unwrap();
+        assert_eq!(paths(&hits), vec![BILL]);
+        assert_eq!(paths(&engine.search("invoice").unwrap()), vec![BILL]);
+    }
+
+    #[test]
+    fn a_searcher_on_a_missing_index_fails_without_creating_one() {
+        let dir = TempDir::new("lakta-searcher-missing");
+        let db = dir.join("lakta.db");
+
+        assert!(Searcher::open(&db, fixed_clock()).is_err());
+        assert!(!db.exists());
+    }
+
+    #[test]
+    fn a_hit_carries_its_id_and_image_size() {
+        let dir = TempDir::new("lakta-searcher-hit");
+        let ocr = FakeOcr::new(&["en-US"]).reads(BILL, "en-US", 0, "invoice");
+        let (engine, searcher) = writer_and_searcher(ocr, &dir);
+        engine.index_file(Path::new(BILL), NOW).unwrap();
+
+        let hit = &searcher.search("invoice").unwrap()[0];
+
+        assert_eq!((hit.width, hit.height), (1920, 1080));
+        let shot = searcher.screenshot(hit.id).unwrap().unwrap();
+        assert_eq!(shot.path, PathBuf::from(BILL));
+        assert_eq!((shot.width, shot.height), (1920, 1080));
+        assert!(searcher.screenshot(hit.id + 1000).unwrap().is_none());
+    }
+
+    #[test]
+    fn only_the_first_forty_hits_come_with_marks() {
+        let screenshots: Vec<(String, &str, i64)> = (0..45)
+            .map(|i| (format!(r"C:\s\i{i}.png"), "invoice", NOW - i64::from(i)))
+            .collect();
+        let refs: Vec<(&str, &str, i64)> = screenshots
+            .iter()
+            .map(|(path, text, at)| (path.as_str(), *text, *at))
+            .collect();
+        let engine = engine_with(&refs);
+
+        let hits = engine.search("invoice").unwrap();
+
+        assert_eq!(hits.len(), 45);
+        assert!(hits[..40].iter().all(|hit| hit.marks.is_some()));
+        assert!(hits[40..].iter().all(|hit| hit.marks.is_none()));
+        let later: Vec<i64> = hits[40..].iter().map(|hit| hit.id).collect();
+        let rest = engine.marks("invoice", &later).unwrap();
+        assert_eq!(rest.len(), 5);
+        assert!(rest.iter().all(|(_, marks)| marks.len() == 1));
+    }
+
+    #[test]
+    fn recent_lists_indexed_screenshots_newest_first_with_empty_marks() {
+        let dir = TempDir::new("lakta-searcher-recent");
+        let ocr = FakeOcr::new(&["en-US"])
+            .reads(BILL, "en-US", 0, "invoice")
+            .reads(CHAT, "en-US", 0, "hello");
+        let (engine, searcher) = writer_and_searcher(ocr, &dir);
+        engine.index_file(Path::new(CHAT), NOW - HOUR).unwrap();
+        engine.index_file(Path::new(BILL), NOW).unwrap();
+
+        let all = searcher.recent(10).unwrap();
+        assert_eq!(paths(&all), vec![BILL, CHAT]);
+        assert!(all.iter().all(|hit| hit.marks == Some(Vec::new())));
+        assert_eq!(searcher.recent(1).unwrap().len(), 1);
+    }
+
+    /// The marks of the one screenshot in `engine` for `query`.
+    fn marks_of(engine: &Engine<FakeOcr>, query: &str) -> Vec<[f32; 4]> {
+        let hit = &engine.search("").unwrap()[0];
+        engine.marks(query, &[hit.id]).unwrap().remove(0).1
+    }
+
+    fn near(actual: &[[f32; 4]], expected: &[[f32; 4]]) {
+        assert_eq!(actual.len(), expected.len(), "{actual:?}");
+        for (a, e) in actual.iter().zip(expected) {
+            for i in 0..4 {
+                assert!((a[i] - e[i]).abs() < 1e-4, "{actual:?} vs {expected:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn marks_are_the_matched_word_boxes_as_fractions_of_the_image() {
+        let engine = engine_with(&[(r"C:\s\a.png", "total invoice due\nsecond line", NOW)]);
+
+        // Word 2 of row 0: x = 120, y = 0, 100 x 30 in a 1920 x 1080 image.
+        near(
+            &marks_of(&engine, "invoice"),
+            &[[120.0 / 1920.0, 0.0, 100.0 / 1920.0, 30.0 / 1080.0]],
+        );
+        near(
+            &marks_of(&engine, "line"),
+            &[[120.0 / 1920.0, 40.0 / 1080.0, 100.0 / 1920.0, 30.0 / 1080.0]],
+        );
+        assert_eq!(marks_of(&engine, "total due").len(), 2);
+    }
+
+    #[test]
+    fn marks_follow_the_boundary_rules_of_snippet_highlights() {
+        let engine = engine_with(&[(
+            r"C:\s\a.png",
+            "display PlayStation ship script ip INV4512 الفاتورة",
+            NOW,
+        )]);
+
+        assert_eq!(marks_of(&engine, "play").len(), 1, "word start only");
+        assert_eq!(marks_of(&engine, "ip").len(), 1, "short terms: whole words");
+        assert_eq!(marks_of(&engine, "4512").len(), 1, "digits anywhere");
+        assert_eq!(marks_of(&engine, "فاتورة").len(), 1, "Arabic anywhere");
+    }
+
+    #[test]
+    fn a_word_with_punctuation_is_marked_for_a_term_inside_it() {
+        let engine = engine_with(&[(r"C:\s\a.png", "see invoice: send_invoice(order:", NOW)]);
+
+        assert_eq!(marks_of(&engine, "invoice").len(), 2);
+        assert_eq!(marks_of(&engine, "order").len(), 1);
+    }
+
+    #[test]
+    fn a_match_outside_the_text_has_no_marks() {
+        let engine = engine_with(&[(r"C:\s\invoice.png", "hello", NOW)]);
+
+        assert!(marks_of(&engine, "invoice").is_empty(), "name match only");
+        assert!(marks_of(&engine, "today").is_empty(), "date only");
+        assert!(marks_of(&engine, "").is_empty());
+    }
+
+    /// Timing on a generated index; run with
+    /// `cargo test -p lakta-core search_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn search_timing() {
+        let vocabulary = [
+            "display",
+            "playlist",
+            "player",
+            "replay",
+            "displayed",
+            "settings",
+            "invoice",
+            "payment",
+            "screen",
+            "window",
+            "button",
+            "message",
+            "account",
+            "network",
+            "update",
+            "download",
+            "battery",
+            "camera",
+            "gallery",
+            "profile",
+            "search",
+            "history",
+        ];
+        let mut rng = fastrand::Rng::with_seed(7);
+        let mut ocr = FakeOcr::new(&["en-US"]);
+        let paths: Vec<String> = (0..4000).map(|i| format!(r"C:\s\shot{i}.png")).collect();
+        for path in &paths {
+            let line: Vec<&str> = (0..30)
+                .map(|_| vocabulary[rng.usize(..vocabulary.len())])
+                .collect();
+            ocr = ocr.reads(path, "en-US", 0, &line.join(" "));
+        }
+        let engine = Engine::open_in_memory(ocr, fixed_clock()).unwrap();
+        for (i, path) in paths.iter().enumerate() {
+            engine.index_file(Path::new(path), NOW - i as i64).unwrap();
+        }
+        for query in ["play", "disp", "inv pay", "settings"] {
+            let started = std::time::Instant::now();
+            let hits = engine.search(query).unwrap();
+            println!(
+                "search {query:?}: {} hits in {:?}",
+                hits.len(),
+                started.elapsed()
+            );
+        }
     }
 
     #[test]
