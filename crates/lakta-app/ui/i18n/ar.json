@@ -61,5 +61,9 @@
   "failed.reveal.missing": "تعذّر إظهاره: نُقل الملف أو حُذف.",
   "failed.busy": "تعذّر النسخ: تطبيق آخر يستخدم الحافظة. حاول مرة أخرى.",
   "failed.other": "لم ينجح ذلك. حاول مرة أخرى.",
-  "tile.labelApp": "{name}، {app}، {when}"
+  "tile.labelApp": "{name}، {app}، {when}",
+  "tags.label": "الوسوم",
+  "tags.add": "أضف وسمًا",
+  "tags.remove": "إزالة الوسم {tag}",
+  "tags.suggested": "وسوم مقترحة"
 }

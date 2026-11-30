@@ -102,6 +102,7 @@ function surface(width, height) {
 const SHOTS = [
   {
     key: "game",
+    tags: ["Ace", "Clutch"],
     app: "Arena",
     title: "Arena",
     minutesAgo: 12,
@@ -515,6 +516,7 @@ const SHOTS = [
   },
   {
     key: "call",
+    tags: ["Q4"],
     app: "Meetings",
     title: "Weekly sync | Meetings",
     minutesAgo: 60 * 24 * 8,
@@ -654,6 +656,7 @@ async function render(spec, now) {
     lines,
     app: spec.app ?? null,
     title: spec.title ?? null,
+    tags: [...(spec.tags ?? [])],
   };
 }
 
@@ -662,7 +665,8 @@ function search(library, query) {
   const results = [];
   for (const shot of library) {
     const matchesWord = (word, term) => matchRanges(word.text, term).length > 0;
-    const inClue = (term) => [shot.app, shot.title].some((text) => text && matchRanges(text, term).length > 0);
+    const inClue = (term) =>
+      [shot.app, shot.title, ...shot.tags].some((text) => text && matchRanges(text, term).length > 0);
     if (!terms.every((term) => shot.words.some((word) => matchesWord(word, term)) || inClue(term))) continue;
     const scored = shot.lines
       .map((line) => ({ line, ranges: terms.flatMap((term) => matchRanges(line, term)) }))
@@ -695,6 +699,13 @@ export async function createMock(params) {
     total: 5885,
     error: params.has("error") ? "disk full" : null,
   };
+  const changeTags = (ids, change) =>
+    library
+      .filter((shot) => ids.includes(shot.id))
+      .map((shot) => {
+        shot.tags = change(shot.tags);
+        return { id: shot.id, tags: [...shot.tags] };
+      });
   const fail = () => {
     if (params.has("fail")) throw params.get("fail");
   };
@@ -747,6 +758,18 @@ export async function createMock(params) {
       search(library, query)
         .filter((hit) => ids.includes(hit.id))
         .map((hit) => ({ id: hit.id, marks: hit.marks })),
+    addTag: async (ids, tag) => changeTags(ids, (tags) => (tags.some((t) => fold(t) === fold(tag)) ? tags : [...tags, tag])),
+    removeTag: async (ids, tag) => changeTags(ids, (tags) => tags.filter((t) => fold(t) !== fold(tag))),
+    tagSuggestions: async (id) => {
+      const shot = library.find((item) => item.id === id);
+      const counts = new Map();
+      for (const item of library) {
+        if (shot?.app && item.app !== shot.app) continue;
+        for (const tag of item.tags) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      }
+      if (counts.size === 0) for (const item of library) for (const tag of item.tags) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      return [...counts].sort((a, b) => b[1] - a[1]).map(([tag]) => tag);
+    },
     resume: async () => {
       status.state = "reading";
       publish();

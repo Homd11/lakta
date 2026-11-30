@@ -392,6 +392,14 @@ function showMessage(text) {
 }
 
 function onKeyDown(event) {
+  // Keys typed into the tag field are its own (see tagKeyDown).
+  if (event.target instanceof Element && event.target.closest(".tag-field")) return;
+  // Ctrl+T: tag the selected screenshot.
+  if (event.ctrlKey && !event.shiftKey && !event.altKey && event.code === "KeyT") {
+    event.preventDefault();
+    ui.preview.querySelector(".tag-field")?.focus();
+    return;
+  }
   // A click on a button or on the preview's text moves focus off the box;
   // typing brings it back, so the character lands in the query.
   const typing = event.key.length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey;
@@ -499,9 +507,10 @@ function renderPreview() {
   const clue = [];
   if (hit.app) clue.push(el("p", { class: "app", title: hit.app }, [el("bdi", { text: hit.app })]));
   if (hit.title) {
-    const title = el("p", { class: "window-title", dir: "auto", title: hit.title });
-    fillHighlighted(title, hit.title, hit.titleHighlights);
-    clue.push(title);
+    // <bdi> keeps the title's own direction while the line aligns with the window.
+    const text = el("bdi");
+    fillHighlighted(text, hit.title, hit.titleHighlights);
+    clue.push(el("p", { class: "window-title", title: hit.title }, [text]));
   }
   const meta = el("div", { class: "meta" }, [
     el("p", { class: "name", title: hit.name }, [el("bdi", { text: hit.name })]),
@@ -511,8 +520,109 @@ function renderPreview() {
     el("p", { class: "folder", title: hit.path }, [el("bdi", { text: shortFolder(hit.folder) })]),
   ]);
   const text = el("p", { class: "ocr-text", dir: "auto" });
-  ui.preview.replaceChildren(frame, meta, text);
+  ui.preview.replaceChildren(frame, meta, tagsNode(hit), text);
   loadText(hit, text);
+}
+
+// ---- Tags ----
+
+/** Whether the current search matched `tag` (a rough check, for marking it). */
+function tagMatches(tag) {
+  const terms = shownQuery.toLowerCase().split(/\s+/).filter((term) => term.length > 1);
+  return mode === "search" && terms.some((term) => tag.toLowerCase().includes(term));
+}
+
+/** The selected screenshot's tags: each removable, then a field to add one. */
+function tagsNode(hit) {
+  const box = el("div", { class: "tags", role: "group", "aria-label": t("tags.label") });
+  for (const tag of hit.tags ?? []) {
+    const remove = el("button", { class: "tag-remove", type: "button", "aria-label": t("tags.remove", { tag }) }, [
+      icon(0xe711),
+    ]);
+    remove.addEventListener("click", () => changeTag(hit, tag, "remove"));
+    box.append(el("span", { class: tagMatches(tag) ? "tag matched" : "tag" }, [el("bdi", { text: tag }), remove]));
+  }
+  const field = el("input", {
+    class: "tag-field",
+    type: "text",
+    dir: "auto",
+    maxLength: 40,
+    spellcheck: false,
+    autocomplete: "off",
+    placeholder: t("tags.add"),
+    "aria-label": t("tags.add"),
+  });
+  const suggestions = el("div", { class: "tag-suggestions", role: "group", "aria-label": t("tags.suggested") });
+  suggestions.hidden = true;
+  field.addEventListener("keydown", (event) => tagKeyDown(event, hit, field));
+  field.addEventListener("focus", () => showSuggestions(hit, field, suggestions));
+  field.addEventListener("input", () => showSuggestions(hit, field, suggestions));
+  field.addEventListener("blur", () => {
+    suggestions.hidden = true;
+  });
+  box.append(field, suggestions);
+  return box;
+}
+
+function tagKeyDown(event, hit, field) {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    changeTag(hit, field.value, "add");
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    ui.query.focus();
+  }
+}
+
+let suggestionCache = new Map();
+
+/** Tags used most with this screenshot's app, not on it yet, matching what's typed. */
+async function showSuggestions(hit, field, box) {
+  if (!suggestionCache.has(hit.id)) suggestionCache.set(hit.id, await api.tagSuggestions(hit.id));
+  if (document.activeElement !== field) return;
+  const typed = field.value.trim().toLowerCase();
+  const have = new Set((hit.tags ?? []).map((tag) => tag.toLowerCase()));
+  const offers = suggestionCache
+    .get(hit.id)
+    .filter((tag) => !have.has(tag.toLowerCase()) && tag.toLowerCase().startsWith(typed))
+    .slice(0, 6);
+  box.replaceChildren(
+    ...offers.map((tag) => {
+      const offer = el("button", { class: "tag-offer", type: "button" }, [icon(0xe710), el("bdi", { text: tag })]);
+      // mousedown, so the field keeps focus and the list stays open.
+      offer.addEventListener("mousedown", (event) => {
+        event.preventDefault();
+        changeTag(hit, tag, "add");
+      });
+      return offer;
+    }),
+  );
+  box.hidden = offers.length === 0;
+}
+
+/** Adds or removes `tag` on `hit`, then redraws its tags with the field focused again. */
+async function changeTag(hit, tag, how) {
+  const name = tag.trim().replace(/\s+/g, " ");
+  if (!name) return;
+  const had = (hit.tags ?? []).some((existing) => existing.toLowerCase() === name.toLowerCase());
+  if (how === "add" && had) {
+    ui.preview.querySelector(".tag-field").value = "";
+    return;
+  }
+  try {
+    const changed = how === "add" ? await api.addTag([hit.id], name) : await api.removeTag([hit.id], name);
+    for (const { id, tags } of changed) {
+      for (const each of hits) if (each.id === id) each.tags = tags;
+    }
+    suggestionCache.clear();
+  } catch {
+    showMessage(t("failed.other"));
+    return;
+  }
+  if (hits[selected] !== hit) return;
+  const fresh = tagsNode(hit);
+  ui.preview.querySelector(".tags").replaceWith(fresh);
+  fresh.querySelector(".tag-field").focus();
 }
 
 // ---- Status, count, notices, empty states ----

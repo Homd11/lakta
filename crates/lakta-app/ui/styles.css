@@ -477,6 +477,90 @@ body {
   white-space: nowrap;
 }
 
+/* ---- Tags: chips with a remove button, then the field to add one ---- */
+
+.tags {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.tag,
+.tag-offer {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  height: 24px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--graphite);
+  font: var(--key-size) / var(--key-line) var(--font);
+  white-space: nowrap;
+}
+
+.tag { padding-inline: 8px 2px; }
+.tag bdi { overflow: hidden; text-overflow: ellipsis; }
+
+/* A tag the search matched is marked like a matched word. */
+.tag.matched {
+  border-color: transparent;
+  background: var(--marker);
+  color: var(--on-marker);
+}
+
+.tag-remove {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font-size: 9px;
+  cursor: pointer;
+}
+
+.tag-remove:hover { background: color-mix(in srgb, var(--graphite) 12%, transparent); }
+
+.tag-field {
+  flex: 1 1 110px;
+  min-width: 110px;
+  height: 24px;
+  padding-inline: 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--canvas);
+  color: var(--graphite);
+  font: var(--key-size) / var(--key-line) var(--font);
+  caret-color: var(--ink);
+}
+
+.tag-field::placeholder { color: var(--pencil); opacity: 1; }
+.tag-field:focus { outline: 2px solid var(--ink); outline-offset: 1px; }
+
+.tag-suggestions {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tag-suggestions[hidden] { display: none; }
+
+.tag-offer {
+  padding-inline: 6px 8px;
+  cursor: pointer;
+}
+
+.tag-offer .icon { font-size: 9px; color: var(--pencil); }
+.tag-offer:hover { border-color: var(--pencil); }
+
 /* The screenshot's whole OCR text: fills what's left of the pane and
    scrolls on its own, opened at the first match. */
 .ocr-text {

@@ -20,11 +20,18 @@
 //           app, title,          the app and window title in front when it
 //                                was taken, or null (no clue, or private browsing)
 //           titleHighlights,     [[start, end], ...] character ranges in title
+//           tags,                ["Ace", ...] its tags, as first typed
 //           snippet,             the matched line, or null
 //           highlights,          [[start, end], ...] character ranges in snippet
 //           marks }              [[x, y, w, h], ...] matched word boxes as
 //                                fractions (0..1) of the image width and height;
 //                                null when not sent yet (fetch with marks())
+//
+//   addTag(ids, tag), removeTag(ids, tag) -> [{ id, tags }]   each changed
+//            screenshot with its tags afterwards. Tags match without regard to
+//            case or Arabic spelling variants; the first spelling is kept.
+//   tagSuggestions(id) -> ["Ace", ...]   the tags used most with this
+//            screenshot's app (or overall, when it has no app), most used first
 //
 //   copyImage(id), copyText(id), openFile(id), revealFile(id)
 //            -> resolve when done; reject with "missing" (the file was moved
@@ -44,6 +51,9 @@ function tauriApi(tauri) {
     search: (query) => invoke("search", { query }),
     marks: (query, ids) => invoke("marks", { query, ids }),
     text: (id, query) => invoke("text", { id, query }),
+    addTag: (ids, tag) => invoke("add_tag", { ids, tag }),
+    removeTag: (ids, tag) => invoke("remove_tag", { ids, tag }),
+    tagSuggestions: (id) => invoke("tag_suggestions", { id }),
     copyImage: (id) => invoke("copy_image", { id }),
     copyText: (id) => invoke("copy_text", { id }),
     openFile: (id) => invoke("open_file", { id }),

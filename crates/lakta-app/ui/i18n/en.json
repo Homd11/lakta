@@ -57,5 +57,9 @@
   "failed.reveal.missing": "Couldn't show it: the file was moved or deleted.",
   "failed.busy": "Couldn't copy: another app is using the clipboard. Try again.",
   "failed.other": "That didn't work. Try again.",
-  "tile.labelApp": "{name}, {app}, {when}"
+  "tile.labelApp": "{name}, {app}, {when}",
+  "tags.label": "Tags",
+  "tags.add": "Add a tag",
+  "tags.remove": "Remove tag {tag}",
+  "tags.suggested": "Suggested tags"
 }

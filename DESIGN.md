@@ -139,6 +139,10 @@ Sentence case everywhere. No capitals for labels, no tracking, no eyebrows.
     ("Today at 2:32 PM"), and the folder's short name ("Screenshots"). The full
     path is the folder's tooltip, never printed. A screenshot without a clue
     (found at startup, or taken in a private browser window) skips those lines.
+  - Its tags, as small `--raised` chips with a remove button, then an "Add a
+    tag" field. A tag the search matched is marked in `--marker`. While the
+    field has focus, the tags used most with this screenshot's app are offered
+    below it (up to 6, the typed start filters them); clicking one adds it.
   - Below them, the screenshot's whole OCR text in a `--canvas` block that
     fills the rest of the pane and scrolls on its own. It opens at the first
     match, with every match marked, and uses `dir="auto"`. With no text:
@@ -249,6 +253,12 @@ Actions work on the selected result, from anywhere in the window:
 | `Ctrl+Enter`   | Open the image in the default viewer               | Hide          |
 | `Alt+Enter`    | Open Explorer with the file selected               | Hide          |
 | Double-click   | Same as `Ctrl+Enter`                               | Hide          |
+| `Ctrl+T`       | Move to the tag field of the selected screenshot   | Stay          |
+
+In the tag field, `Enter` adds what's typed and `Esc` goes back to the search
+box; no other window key acts there. Tags are compared without regard to case
+or Arabic spelling variants, so `Ace` and `ace` are one tag, kept as first
+typed.
 
 Every action leaves the window, because the next step happens elsewhere
 (pasting, viewing). The window hides only once the action succeeded. If it
