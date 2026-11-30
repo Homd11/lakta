@@ -8,9 +8,14 @@
 
 **Blocked by:** 10, 07
 
-**Status:** ready-for-agent
+**Status:** done (2026-11-30)
 
 - [x] With fake foreground and clock events: no OCR calls happen while in game, and they resume afterwards.
 - [x] A screenshot taken during a game is searchable by app name right away, and by its text after the game ends.
 - [x] A session ends when the game process exits, and its screenshots are linked to it.
 - [x] A fullscreen browser or video player doesn't count as a game, and the user override wins over the detection.
+
+Checked live with a stand-in game (a borderless fullscreen window from another process):
+- A screenshot during it was found by its app at once, and its text wasn't read until the game closed.
+- The session ended with its 1 screenshot when the process exited.
+- Fullscreen Edge didn't pause reading.
