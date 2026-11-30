@@ -1,0 +1,62 @@
+//! What the commands, the protocol, the tray and the hotkey share.
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Instant;
+
+use lakta_core::engine::Searcher;
+use lakta_windows::hotkey::Listener;
+
+use crate::indexer;
+use crate::progress::StatusDto;
+use crate::settings::Settings;
+use crate::strings::Strings;
+
+/// The registered global shortcut, if any.
+#[derive(Default)]
+pub struct Shortcut {
+    /// Held so the shortcut stays registered; dropping it releases it.
+    pub listener: Option<Listener>,
+    /// The shortcut's name, such as `Win+Shift+F`, while it is registered.
+    pub label: Option<String>,
+}
+
+/// The app's shared state, managed by Tauri.
+pub struct AppState {
+    pub data_dir: PathBuf,
+    /// The window's own read connection (search, recent, marks).
+    pub searcher: Mutex<Searcher>,
+    /// A second one for the `lakta` protocol, so loading pictures never
+    /// waits behind a search.
+    pub picture_searcher: Mutex<Searcher>,
+    pub settings: Mutex<Settings>,
+    pub status: Mutex<StatusDto>,
+    pub indexer: indexer::Handle,
+    pub strings: Strings,
+    pub language: String,
+    pub folders: Vec<PathBuf>,
+    pub no_ocr: bool,
+    pub windows_build: u32,
+    pub shortcut: Mutex<Shortcut>,
+    /// When the search window was last shown, to tell its own focus
+    /// changes from a click outside.
+    pub shown_at: Mutex<Option<Instant>>,
+}
+
+impl AppState {
+    pub fn settings_path(&self) -> PathBuf {
+        self.data_dir.join("settings.json")
+    }
+
+    pub fn thumbs_dir(&self) -> PathBuf {
+        self.data_dir.join("thumbs")
+    }
+}
+
+/// A poisoned lock means another thread panicked while holding it; the data
+/// is still the best we have, so keep going.
+pub fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}

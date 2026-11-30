@@ -177,9 +177,3 @@ fn a_listening_hotkey_is_held_until_it_is_dropped() {
     drop(listener);
     assert!(hotkey::is_available(unusual(21)));
 }
-
-#[test]
-fn the_taskbar_theme_can_be_read() {
-    // Either answer is fine; reading it must not fail or panic.
-    let _ = system::taskbar_uses_light_theme();
-}

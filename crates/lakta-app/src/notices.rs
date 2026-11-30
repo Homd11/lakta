@@ -3,7 +3,8 @@
 /// The Windows build to judge by: `LAKTA_FAKE_WINDOWS_BUILD` (a number, for
 /// testing the Windows 10 notice on Windows 11) or else the real one.
 pub fn effective_build(real: u32, fake: Option<&str>) -> u32 {
-    fake.and_then(|text| text.trim().parse().ok()).unwrap_or(real)
+    fake.and_then(|text| text.trim().parse().ok())
+        .unwrap_or(real)
 }
 
 /// The notice ids for `init()`, in display order.
@@ -51,7 +52,10 @@ mod tests {
 
     #[test]
     fn dismissing_something_else_keeps_the_snip_notice() {
-        assert_eq!(select(19045, &["other".to_owned()], false, false), vec!["win10"]);
+        assert_eq!(
+            select(19045, &["other".to_owned()], false, false),
+            vec!["win10"]
+        );
     }
 
     #[test]

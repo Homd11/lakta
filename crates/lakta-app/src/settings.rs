@@ -106,7 +106,8 @@ mod tests {
     use super::*;
 
     fn temp_file(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("lakta-settings-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("lakta-settings-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         (dir.join("settings.json"), dir)
     }
@@ -147,9 +148,11 @@ mod tests {
     #[test]
     fn saved_settings_load_back() {
         let (path, dir) = temp_file("roundtrip");
-        let mut settings = Settings::default();
-        settings.keep_window_ready = false;
-        settings.hotkey = "Win+Shift+K".to_owned();
+        let mut settings = Settings {
+            keep_window_ready: false,
+            hotkey: "Win+Shift+K".to_owned(),
+            ..Settings::default()
+        };
         settings.dismiss("win10");
 
         settings.save(&path).unwrap();
@@ -181,7 +184,16 @@ mod tests {
 
     #[test]
     fn text_that_is_not_a_shortcut_falls_back_to_the_default() {
-        for text in ["", "F", "Win+", "Win+Shift", "Win+AB", "Win+F25", "Win+F+G", "Hyper+F"] {
+        for text in [
+            "",
+            "F",
+            "Win+",
+            "Win+Shift",
+            "Win+AB",
+            "Win+F25",
+            "Win+F+G",
+            "Hyper+F",
+        ] {
             assert_eq!(parse_hotkey(text), None, "{text:?}");
         }
         let settings = Settings {

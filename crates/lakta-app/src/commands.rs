@@ -1,0 +1,232 @@
+//! The commands `ui/api.js` calls, and the JSON they return.
+
+use lakta_core::engine::Hit;
+use serde::Serialize;
+use tauri::State;
+
+use crate::indexer::Control;
+use crate::notices;
+use crate::progress::StatusDto;
+use crate::state::{AppState, lock};
+use crate::window;
+
+/// How many screenshots the empty box shows.
+const RECENT: usize = 60;
+
+/// One result, as `api.js` documents it.
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HitDto {
+    pub id: i64,
+    pub path: String,
+    pub name: String,
+    /// The parent folder's full path.
+    pub folder: String,
+    pub width: u32,
+    pub height: u32,
+    pub captured_at: i64,
+    pub thumb: String,
+    pub image: String,
+    pub snippet: Option<String>,
+    pub highlights: Vec<(usize, usize)>,
+    pub marks: Option<Vec<[f32; 4]>>,
+}
+
+/// A hit in the window's shape. `modified` (Unix milliseconds) goes into the
+/// picture URLs so a changed file isn't shown from the cache.
+pub fn hit_dto(hit: Hit, modified: i64) -> HitDto {
+    let name = hit
+        .path
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let folder = hit
+        .path
+        .parent()
+        .map_or_else(String::new, |folder| folder.display().to_string());
+    HitDto {
+        thumb: format!("http://lakta.localhost/thumb/{}?v={modified}", hit.id),
+        image: format!("http://lakta.localhost/image/{}?v={modified}", hit.id),
+        id: hit.id,
+        path: hit.path.display().to_string(),
+        name,
+        folder,
+        width: hit.width,
+        height: hit.height,
+        captured_at: hit.captured_at,
+        snippet: hit.snippet,
+        highlights: hit.highlights,
+        marks: hit.marks,
+    }
+}
+
+/// The reply to `init()`.
+#[derive(Debug, Serialize)]
+pub struct InitDto {
+    language: String,
+    keys: Vec<&'static str>,
+    notices: Vec<&'static str>,
+    folders: Vec<String>,
+}
+
+/// One entry of the reply to `marks()`.
+#[derive(Debug, Serialize)]
+pub struct MarksDto {
+    id: i64,
+    marks: Vec<[f32; 4]>,
+}
+
+#[tauri::command]
+pub async fn init(state: State<'_, AppState>) -> Result<InitDto, String> {
+    let (dismissed, hotkey_failed) = (
+        lock(&state.settings).dismissed_notices.clone(),
+        lock(&state.shortcut).label.is_none(),
+    );
+    let fake = std::env::var("LAKTA_FAKE_WINDOWS_BUILD").ok();
+    let build = notices::effective_build(state.windows_build, fake.as_deref());
+    Ok(InitDto {
+        language: state.language.clone(),
+        // Copy, open and show-in-folder arrive with ticket 09.
+        keys: vec!["close"],
+        notices: notices::select(build, &dismissed, state.no_ocr, hotkey_failed),
+        folders: state
+            .folders
+            .iter()
+            .map(|folder| folder.display().to_string())
+            .collect(),
+    })
+}
+
+#[tauri::command]
+pub async fn status(state: State<'_, AppState>) -> Result<StatusDto, String> {
+    Ok(lock(&state.status).clone())
+}
+
+#[tauri::command]
+pub async fn recent(state: State<'_, AppState>) -> Result<Vec<HitDto>, String> {
+    let searcher = lock(&state.searcher);
+    let hits = searcher.recent(RECENT).map_err(|error| error.to_string())?;
+    to_dtos(&searcher, hits)
+}
+
+#[tauri::command]
+pub async fn search(state: State<'_, AppState>, query: String) -> Result<Vec<HitDto>, String> {
+    let searcher = lock(&state.searcher);
+    let hits = searcher.search(&query).map_err(|error| error.to_string())?;
+    to_dtos(&searcher, hits)
+}
+
+fn to_dtos(searcher: &lakta_core::engine::Searcher, hits: Vec<Hit>) -> Result<Vec<HitDto>, String> {
+    hits.into_iter()
+        .map(|hit| {
+            let modified = searcher
+                .screenshot(hit.id)
+                .map_err(|error| error.to_string())?
+                .map_or(0, |screenshot| screenshot.modified);
+            Ok(hit_dto(hit, modified))
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub async fn marks(
+    state: State<'_, AppState>,
+    query: String,
+    ids: Vec<i64>,
+) -> Result<Vec<MarksDto>, String> {
+    let found = lock(&state.searcher)
+        .marks(&query, &ids)
+        .map_err(|error| error.to_string())?;
+    Ok(found
+        .into_iter()
+        .map(|(id, marks)| MarksDto { id, marks })
+        .collect())
+}
+
+#[tauri::command]
+pub async fn resume_indexing(state: State<'_, AppState>) -> Result<(), String> {
+    state.indexer.send(Control::Resume);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn dismiss_notice(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let mut settings = lock(&state.settings);
+    settings.dismiss(&id);
+    settings
+        .save(&state.settings_path())
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn open_language_settings() -> Result<(), String> {
+    // `explorer` opens a settings URI without a console window or a shell.
+    std::process::Command::new("explorer.exe")
+        .arg("ms-settings:regionlanguage")
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn hide_window(app: tauri::AppHandle) -> Result<(), String> {
+    window::hide(&app);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    fn hit(path: &str) -> Hit {
+        Hit {
+            id: 42,
+            path: PathBuf::from(path),
+            width: 1920,
+            height: 1080,
+            marks: Some(vec![[0.1, 0.2, 0.3, 0.05]]),
+            snippet: Some("Electricity invoice".to_owned()),
+            highlights: vec![(12, 19)],
+            captured_at: 1_764_000_000,
+        }
+    }
+
+    #[test]
+    fn a_hit_has_the_shape_the_window_expects() {
+        let dto = hit_dto(hit(r"C:\Shots\Screenshot 1.png"), 1_700_000_123_456);
+
+        assert_eq!(dto.name, "Screenshot 1.png");
+        assert_eq!(dto.folder, r"C:\Shots");
+        assert_eq!(dto.path, r"C:\Shots\Screenshot 1.png");
+        assert_eq!(dto.thumb, "http://lakta.localhost/thumb/42?v=1700000123456");
+        assert_eq!(dto.image, "http://lakta.localhost/image/42?v=1700000123456");
+    }
+
+    #[test]
+    fn a_hit_is_sent_in_camel_case() {
+        let json = serde_json::to_value(hit_dto(hit(r"C:\Shots\a.png"), 7)).unwrap();
+
+        assert_eq!(json["capturedAt"], 1_764_000_000);
+        assert_eq!(json["highlights"], serde_json::json!([[12, 19]]));
+        assert_eq!(json["snippet"], "Electricity invoice");
+        assert!(json.get("captured_at").is_none());
+        for key in [
+            "id", "path", "name", "folder", "width", "height", "thumb", "image", "marks",
+        ] {
+            assert!(json.get(key).is_some(), "missing {key}");
+        }
+    }
+
+    #[test]
+    fn marks_not_sent_yet_stay_null() {
+        let mut unmarked = hit(r"C:\Shots\a.png");
+        unmarked.marks = None;
+        unmarked.snippet = None;
+
+        let json = serde_json::to_value(hit_dto(unmarked, 7)).unwrap();
+
+        assert!(json["marks"].is_null());
+        assert!(json["snippet"].is_null());
+    }
+}

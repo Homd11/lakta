@@ -1,8 +1,6 @@
 //! Windows version information, from the registry.
 
-use windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
-};
+use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::core::{PCWSTR, w};
 
 use crate::{Error, Result};
@@ -41,26 +39,6 @@ fn read_string(name: PCWSTR) -> Result<String> {
     status.ok()?;
     let chars = (size as usize / 2).saturating_sub(1); // drop the trailing NUL
     Ok(String::from_utf16_lossy(&buffer[..chars]))
-}
-
-/// Whether the taskbar (and tray) is light, from the user's theme setting.
-/// Dark when the setting is missing, as on a fresh Windows 10.
-pub fn taskbar_uses_light_theme() -> bool {
-    let mut value: u32 = 0;
-    let mut size = size_of::<u32>() as u32;
-    // SAFETY: `value` and its byte size are valid for the call.
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
-            w!("SystemUsesLightTheme"),
-            RRF_RT_REG_DWORD,
-            None,
-            Some((&raw mut value).cast()),
-            Some(&mut size),
-        )
-    };
-    status.is_ok() && value != 0
 }
 
 /// The real clock: system time and the Windows time zone (with daylight

@@ -16,9 +16,17 @@ impl Strings {
     /// The strings for a BCP-47 tag such as `ar-EG`. Languages without a
     /// translation get English, like the window.
     pub fn for_language(tag: &str) -> Self {
-        let base = tag.split('-').next().unwrap_or_default().to_ascii_lowercase();
+        let base = tag
+            .split('-')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
         let english = parse(EN);
-        let chosen = if base == "ar" { parse(AR) } else { HashMap::new() };
+        let chosen = if base == "ar" {
+            parse(AR)
+        } else {
+            HashMap::new()
+        };
         Self { chosen, english }
     }
 
@@ -32,9 +40,11 @@ impl Strings {
 
     /// `get`, with `{name}` placeholders filled in.
     pub fn format(&self, key: &str, values: &[(&str, &str)]) -> String {
-        values.iter().fold(self.get(key).to_owned(), |text, (name, value)| {
-            text.replace(&format!("{{{name}}}"), value)
-        })
+        values
+            .iter()
+            .fold(self.get(key).to_owned(), |text, (name, value)| {
+                text.replace(&format!("{{{name}}}"), value)
+            })
     }
 }
 
@@ -102,20 +112,31 @@ mod tests {
     #[test]
     fn english_is_used_for_english_and_for_languages_we_lack() {
         for tag in ["en-US", "en", "fr-FR", ""] {
-            assert_eq!(Strings::for_language(tag).get("tray.quit"), "Quit", "{tag:?}");
+            assert_eq!(
+                Strings::for_language(tag).get("tray.quit"),
+                "Quit",
+                "{tag:?}"
+            );
         }
     }
 
     #[test]
     fn arabic_follows_the_windows_language() {
         for tag in ["ar-EG", "ar", "AR-sa"] {
-            assert_eq!(Strings::for_language(tag).get("tray.quit"), "إنهاء", "{tag:?}");
+            assert_eq!(
+                Strings::for_language(tag).get("tray.quit"),
+                "إنهاء",
+                "{tag:?}"
+            );
         }
     }
 
     #[test]
     fn a_string_nobody_has_shows_its_key() {
-        assert_eq!(Strings::for_language("en").get("no.such.key"), "no.such.key");
+        assert_eq!(
+            Strings::for_language("en").get("no.such.key"),
+            "no.such.key"
+        );
     }
 
     #[test]

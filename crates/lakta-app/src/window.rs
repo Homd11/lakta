@@ -1,0 +1,155 @@
+//! The search window: created on first use, shown where the mouse is,
+//! hidden on Esc or a click outside.
+
+use std::time::{Duration, Instant};
+
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
+};
+
+use crate::placement::{Rect, monitor_under, window_position};
+use crate::state::{AppState, lock};
+
+const LABEL: &str = "main";
+const WIDTH: f64 = 880.0;
+const HEIGHT: f64 = 560.0;
+
+/// Focus changes this soon after showing are the window taking the
+/// foreground, not the user clicking elsewhere.
+const FOCUS_SETTLE: Duration = Duration::from_millis(250);
+
+/// Shows the search window from any thread. Window creation must not run on
+/// the main thread's event handlers (it can deadlock on Windows), so this
+/// always hops to a thread of its own.
+pub fn show_soon(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || show(&app));
+}
+
+/// Shows (creating it first if needed), positions and focuses the window,
+/// then tells the page it was shown.
+pub fn show(app: &AppHandle) {
+    let started = Instant::now();
+    let Some(window) = app.get_webview_window(LABEL).or_else(|| {
+        create(app)
+            .map_err(|error| eprintln!("window: {error}"))
+            .ok()
+    }) else {
+        return;
+    };
+    place(app, &window);
+    if let Some(state) = app.try_state::<AppState>() {
+        *lock(&state.shown_at) = Some(Instant::now());
+    }
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+    let _ = app.emit_to(LABEL, "shown", ());
+
+    if std::env::var_os("LAKTA_LOG_TIMING").is_some() {
+        log_until_focused(&window, started);
+    }
+}
+
+/// Prints how long showing took, until the window reports focus (dev aid:
+/// the target is under 100 ms after the first open).
+fn log_until_focused(window: &WebviewWindow, started: Instant) {
+    while started.elapsed() < Duration::from_secs(2) {
+        if window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false) {
+            eprintln!("timing: visible and focused after {:?}", started.elapsed());
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    eprintln!("timing: not focused after 2 s");
+}
+
+/// Hides the window, or destroys it when the user doesn't want it kept
+/// ready.
+pub fn hide(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(LABEL) else {
+        return;
+    };
+    let keep = app
+        .try_state::<AppState>()
+        .is_none_or(|state| lock(&state.settings).keep_window_ready);
+    if keep {
+        let _ = window.hide();
+    } else {
+        let _ = window.destroy();
+    }
+}
+
+fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    let data_dir = app
+        .try_state::<AppState>()
+        .map(|state| state.data_dir.join("WebView2"));
+    let mut builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
+        .title("Lakta")
+        .inner_size(WIDTH, HEIGHT)
+        .min_inner_size(600.0, 400.0)
+        .decorations(false)
+        .shadow(true)
+        .skip_taskbar(true)
+        .visible(false)
+        .focused(true)
+        .zoom_hotkeys_enabled(false)
+        .devtools(cfg!(debug_assertions));
+    if let Some(dir) = data_dir {
+        builder = builder.data_directory(dir);
+    }
+    let window = builder.build()?;
+
+    let handle = app.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::Focused(false) = event {
+            let settled = handle.try_state::<AppState>().is_none_or(|state| {
+                lock(&state.shown_at).is_none_or(|shown| shown.elapsed() >= FOCUS_SETTLE)
+            });
+            if settled {
+                hide(&handle);
+            }
+        }
+    });
+    Ok(window)
+}
+
+/// Moves the window to the monitor with the mouse cursor: centred, its top
+/// at a fifth of the work area's height.
+fn place(app: &AppHandle, window: &WebviewWindow) {
+    let (Ok(cursor), Ok(monitors)) = (app.cursor_position(), app.available_monitors()) else {
+        return;
+    };
+    let rects: Vec<Rect> = monitors
+        .iter()
+        .map(|monitor| {
+            let area = monitor.work_area();
+            Rect {
+                x: area.position.x,
+                y: area.position.y,
+                width: area.size.width as i32,
+                height: area.size.height as i32,
+            }
+        })
+        .collect();
+    let Some(index) = monitor_under((cursor.x as i32, cursor.y as i32), &rects) else {
+        return;
+    };
+    // The window's size in logical pixels, in physical pixels of that
+    // monitor: the two differ when the monitors' scaling does.
+    let (current_scale, target_scale) = (
+        window.scale_factor().unwrap_or(1.0),
+        monitors[index].scale_factor(),
+    );
+    let Ok(size) = window.outer_size() else {
+        return;
+    };
+    let ratio = target_scale / current_scale;
+    let (width, height) = (
+        (f64::from(size.width) * ratio).round() as i32,
+        (f64::from(size.height) * ratio).round() as i32,
+    );
+    let (x, y) = window_position(rects[index], width, height);
+    let _ = window.set_position(PhysicalPosition::new(x, y));
+}
