@@ -3,6 +3,7 @@
 //! of `lakta run`, made to survive errors and to sleep when there is nothing
 //! to do.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -13,6 +14,7 @@ use lakta_core::pool::{WorkerPool, default_workers, pump};
 use lakta_windows::files::WindowsFiles;
 use lakta_windows::foreground::{self, ForegroundTracker};
 use lakta_windows::ocr::{self, WindowsRecognizer};
+use lakta_windows::processes;
 use lakta_windows::system::WindowsClock;
 use lakta_windows::watcher::{FileEvent, FolderChange, Poll, Waker, WatchedFolders};
 
@@ -54,13 +56,24 @@ pub struct Started {
 pub fn start(
     db: PathBuf,
     folders: Vec<PathBuf>,
+    game_overrides: HashMap<String, bool>,
     publish: impl Fn(StatusDto) + Send + 'static,
 ) -> Result<Started, String> {
     let (ready_tx, ready_rx) = channel::<Result<Started, String>>();
     let (controls, control_rx) = channel();
     std::thread::Builder::new()
         .name("lakta-indexer".to_owned())
-        .spawn(move || thread_main(&db, &folders, controls, control_rx, &ready_tx, &publish))
+        .spawn(move || {
+            thread_main(
+                &db,
+                &folders,
+                game_overrides,
+                controls,
+                control_rx,
+                &ready_tx,
+                &publish,
+            );
+        })
         .map_err(|error| error.to_string())?;
     ready_rx
         .recv()
@@ -70,6 +83,7 @@ pub fn start(
 fn thread_main(
     db: &Path,
     configured: &[PathBuf],
+    game_overrides: HashMap<String, bool>,
     controls: Sender<Control>,
     control_rx: Receiver<Control>,
     ready: &Sender<Result<Started, String>>,
@@ -81,7 +95,10 @@ fn thread_main(
         .and_then(|recognizer| {
             Engine::open(db, recognizer, WindowsClock).map_err(|error| error.to_string())
         }) {
-        Ok(engine) => engine.with_probe(WindowsFiles),
+        Ok(engine) => {
+            engine.set_game_overrides(game_overrides);
+            engine.with_probe(WindowsFiles)
+        }
         Err(message) => {
             let _ = ready.send(Err(format!("opening the index: {message}")));
             return;
@@ -169,6 +186,8 @@ const FOLDER_CHECK: Duration = Duration::from_secs(5);
 /// How often every folder is reconciled as a safety net: Windows' watcher
 /// can drop events silently when its buffer overflows.
 const SAFETY_RECONCILE: Duration = Duration::from_secs(600);
+/// How often the processes of open game sessions are checked for exiting.
+const SESSION_CHECK: Duration = Duration::from_secs(5);
 /// The least time between two reconciles caused by watcher errors.
 const ERROR_RECONCILE: Duration = Duration::from_secs(5);
 /// The most often the status is published.
@@ -196,6 +215,7 @@ impl Loop {
         let mut busy = false;
         let mut last_folder_check = Instant::now();
         let mut last_safety = Instant::now();
+        let mut last_session_check = Instant::now();
         let mut publish_gate = Gate::new(PUBLISH_EVERY);
         let mut error_gate = Gate::new(ERROR_RECONCILE);
         let mut published: Option<StatusDto> = None;
@@ -209,7 +229,8 @@ impl Loop {
                     .engine
                     .next_due()
                     .unwrap_or(FOLDER_CHECK)
-                    .min(FOLDER_CHECK.saturating_sub(now - last_folder_check));
+                    .min(FOLDER_CHECK.saturating_sub(now - last_folder_check))
+                    .min(SESSION_CHECK.saturating_sub(now - last_session_check));
                 if published.as_ref() != Some(&self.dto()) {
                     wait = wait.min(publish_gate.wait(now));
                 }
@@ -264,6 +285,10 @@ impl Loop {
                     self.reconcile(folders.watched());
                 }
             }
+            if last_session_check.elapsed() >= SESSION_CHECK {
+                last_session_check = Instant::now();
+                self.check_sessions();
+            }
             if last_safety.elapsed() >= SAFETY_RECONCILE {
                 last_safety = Instant::now();
                 self.reconcile(&self.configured.clone());
@@ -308,6 +333,34 @@ impl Loop {
 
     fn dto(&self) -> StatusDto {
         StatusDto::from_engine(&self.engine.status(), self.error.as_deref())
+    }
+
+    /// Ends the sessions of games that have exited. The process list is read
+    /// from a snapshot; no game process is ever opened.
+    fn check_sessions(&mut self) {
+        let pids = match self.engine.open_session_pids() {
+            Ok(pids) if !pids.is_empty() => pids,
+            Ok(_) => return,
+            Err(error) => {
+                eprintln!("Indexing problem: {error}");
+                return;
+            }
+        };
+        let Ok(alive) = processes::alive(&pids) else {
+            // Without a process list nothing is known: no session ends.
+            return;
+        };
+        match self.engine.processes_alive(&alive) {
+            Ok(outcomes) => {
+                for outcome in outcomes {
+                    if let Outcome::GameSessionEnded { id, screenshots } = outcome {
+                        // Counts only, never names or titles.
+                        eprintln!("game session {id} ended with {screenshots} screenshots");
+                    }
+                }
+            }
+            Err(error) => eprintln!("Indexing problem: {error}"),
+        }
     }
 
     /// Logs a failed engine call and flags it for the window.

@@ -1,5 +1,6 @@
 //! The user's settings, kept in `settings.json` next to the index.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use lakta_windows::hotkey::{self, Hotkey};
@@ -15,6 +16,9 @@ pub struct Settings {
     pub hotkey: String,
     /// Notices the user has dismissed for good.
     pub dismissed_notices: Vec<String>,
+    /// Per-app choices that beat game detection, by exe name: `true` is
+    /// always a game, `false` never.
+    pub game_overrides: HashMap<String, bool>,
 }
 
 impl Default for Settings {
@@ -23,6 +27,7 @@ impl Default for Settings {
             keep_window_ready: true,
             hotkey: hotkey::DEFAULT.label(),
             dismissed_notices: Vec::new(),
+            game_overrides: HashMap::new(),
         }
     }
 }
@@ -161,6 +166,23 @@ mod tests {
         assert_eq!(Settings::load(&path).dismissed_notices, vec!["win10"]);
         // Only settings.json is left behind: no temp file.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn game_overrides_load_from_the_file_and_default_to_none() {
+        let (path, dir) = temp_file("overrides");
+        assert!(Settings::load(&path).game_overrides.is_empty());
+        std::fs::write(
+            &path,
+            r#"{ "gameOverrides": { "Arena.exe": true, "chrome.exe": false } }"#,
+        )
+        .unwrap();
+
+        let overrides = Settings::load(&path).game_overrides;
+
+        assert_eq!(overrides.get("Arena.exe"), Some(&true));
+        assert_eq!(overrides.get("chrome.exe"), Some(&false));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

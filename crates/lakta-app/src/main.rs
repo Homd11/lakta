@@ -88,13 +88,19 @@ fn setup(app: &mut tauri::App) -> Result<(), String> {
     // The indexing thread creates the database, so the searchers (which only
     // read) are opened after it reports ready.
     let publisher = handle.clone();
-    let started = indexer::start(data_dir.join("lakta.db"), folders.clone(), move |status| {
-        if let Some(state) = publisher.try_state::<AppState>() {
-            *lock(&state.status) = status.clone();
-        }
-        tray::update(&publisher, &status);
-        let _ = publisher.emit_to("main", "status", &status);
-    })?;
+    let overrides = settings.game_overrides.clone();
+    let started = indexer::start(
+        data_dir.join("lakta.db"),
+        folders.clone(),
+        overrides,
+        move |status| {
+            if let Some(state) = publisher.try_state::<AppState>() {
+                *lock(&state.status) = status.clone();
+            }
+            tray::update(&publisher, &status);
+            let _ = publisher.emit_to("main", "status", &status);
+        },
+    )?;
     let open =
         || Searcher::open(&data_dir.join("lakta.db"), WindowsClock).map_err(|e| e.to_string());
 

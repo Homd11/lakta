@@ -629,6 +629,10 @@ fn report(outcome: &Outcome) {
         Outcome::Failed { path, message } => {
             println!("failed:  {} ({message})", name(path));
         }
+        // The CLI has no foreground tracker, so no sessions ever start.
+        Outcome::GameSessionEnded { id, screenshots } => {
+            println!("game session {id} ended: {screenshots} screenshots");
+        }
     }
 }
 

@@ -8,7 +8,8 @@ use serde::Serialize;
 /// The `status()` shape of `ui/api.js`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StatusDto {
-    /// `idle`, `reading` or `paused`.
+    /// `idle`, `reading`, `paused` (by the user) or `game` (paused while a
+    /// game is in front).
     pub state: &'static str,
     pub done: usize,
     pub total: usize,
@@ -35,6 +36,8 @@ impl StatusDto {
         let working = done < total || status.in_flight > 0;
         let state = if status.paused {
             "paused"
+        } else if status.in_game {
+            "game"
         } else if working {
             "reading"
         } else {
@@ -94,8 +97,24 @@ mod tests {
             backlog_total: total,
             live_pending: live,
             paused,
+            in_game: false,
             in_flight,
         }
+    }
+
+    #[test]
+    fn a_game_in_front_shows_as_game_but_the_users_pause_still_wins() {
+        let playing = Status {
+            in_game: true,
+            ..status(412, 5885, 0, 0, false)
+        };
+        assert_eq!(StatusDto::from_engine(&playing, None).state, "game");
+
+        let both = Status {
+            paused: true,
+            ..playing
+        };
+        assert_eq!(StatusDto::from_engine(&both, None).state, "paused");
     }
 
     #[test]

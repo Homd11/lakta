@@ -105,9 +105,31 @@ pub fn tooltip(strings: &Strings, progress: Option<(usize, usize)>) -> String {
     }
 }
 
+/// The tray tooltip while a game is in front: the app's name, and that
+/// reading waits.
+pub fn game_tooltip(strings: &Strings) -> String {
+    format!(
+        "{}\n{}",
+        strings.get("tray.name"),
+        strings.get("status.game")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tooltip_says_reading_waits_while_a_game_is_in_front() {
+        assert_eq!(
+            game_tooltip(&Strings::for_language("en")),
+            "Lakta\nPaused while you play"
+        );
+        assert_eq!(
+            game_tooltip(&Strings::for_language("ar")),
+            "لقطة\nمتوقف أثناء اللعب"
+        );
+    }
 
     #[test]
     fn english_is_used_for_english_and_for_languages_we_lack() {

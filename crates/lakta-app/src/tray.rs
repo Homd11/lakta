@@ -10,7 +10,7 @@ use tauri::{AppHandle, Manager, Wry};
 use crate::indexer::Control;
 use crate::progress::StatusDto;
 use crate::state::{AppState, lock};
-use crate::strings::{TrayLabels, tooltip};
+use crate::strings::{TrayLabels, game_tooltip, tooltip};
 use crate::{shortcut, window};
 
 const ICON: &[u8] = include_bytes!("../icons/tray.png");
@@ -110,9 +110,12 @@ pub fn update(app: &AppHandle, status: &StatusDto) {
         return;
     };
     let progress = (status.state != "idle").then_some((status.done, status.total));
-    let _ = tray
-        .icon
-        .set_tooltip(Some(tooltip(&state.strings, progress)));
+    let text = if status.state == "game" {
+        game_tooltip(&state.strings)
+    } else {
+        tooltip(&state.strings, progress)
+    };
+    let _ = tray.icon.set_tooltip(Some(text));
     let hotkey = lock(&state.shortcut).label.clone();
     let labels = TrayLabels::choose(&state.strings, status.state == "paused", hotkey.as_deref());
     let _ = tray.pause.set_text(labels.pause_or_resume);
