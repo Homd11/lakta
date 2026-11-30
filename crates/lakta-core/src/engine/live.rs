@@ -772,6 +772,7 @@ impl<R: TextRecognizer> Engine<R> {
             .optional()?;
         if let Some(stale) = stale {
             self.delete_search_rows(stale)?;
+            super::tags::forget(&self.db, stale)?;
             self.db
                 .execute("DELETE FROM screenshot WHERE id = ?1", [stale])?;
         }
@@ -884,6 +885,7 @@ impl<R: TextRecognizer> Engine<R> {
         };
         let tx = self.db.unchecked_transaction()?;
         self.delete_search_rows(id)?;
+        super::tags::forget(&self.db, id)?;
         self.db
             .execute("DELETE FROM screenshot WHERE id = ?1", [id])?;
         tx.commit()?;

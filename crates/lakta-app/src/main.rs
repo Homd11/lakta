@@ -19,7 +19,7 @@ mod window;
 
 use std::sync::Mutex;
 
-use lakta_core::engine::Searcher;
+use lakta_core::engine::{Searcher, Tagger};
 use lakta_windows::system::{self, WindowsClock};
 use lakta_windows::{hotkey, ocr};
 use tauri::{Emitter, Manager, RunEvent};
@@ -56,6 +56,9 @@ fn main() {
             commands::copy_text,
             commands::open_file,
             commands::reveal_file,
+            commands::add_tag,
+            commands::remove_tag,
+            commands::tag_suggestions,
         ])
         .setup(|app| setup(app).map_err(Into::into))
         .build(tauri::generate_context!());
@@ -116,6 +119,7 @@ fn setup(app: &mut tauri::App) -> Result<(), String> {
     app.manage(AppState {
         searcher: Mutex::new(open()?),
         picture_searcher: Mutex::new(open()?),
+        tagger: Mutex::new(Tagger::open(&data_dir.join("lakta.db")).map_err(|e| e.to_string())?),
         strings: Strings::for_language(&language),
         language,
         status: Mutex::new(StatusDto::idle()),

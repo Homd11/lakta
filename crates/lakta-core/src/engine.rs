@@ -17,10 +17,12 @@ mod clue;
 mod game;
 mod live;
 mod search;
+mod tags;
 
 pub use clue::WindowEvent;
 pub use live::{FileProbe, FileStat, Job, JobResult, Next, Outcome, Status, thousands};
 pub use search::{MarkedText, Screenshot, Searcher};
+pub use tags::Tagger;
 
 /// What one OCR language recognized in one image.
 #[derive(Debug, Clone, PartialEq)]
@@ -105,6 +107,13 @@ pub enum EngineError {
     Recognize { path: PathBuf, message: String },
     #[error("could not store word positions: {0}")]
     Json(#[from] serde_json::Error),
+    /// The index holds the user's tags, so it is never dropped to cope.
+    #[error("this index was made by a newer Lakta (version {0}); update Lakta to use it")]
+    NewerVersion(i64),
+    #[error("the index is not ready yet")]
+    NotReady,
+    #[error("a tag must be 1 to 40 characters")]
+    BadTag,
 }
 
 pub type Result<T> = std::result::Result<T, EngineError>;
@@ -135,6 +144,8 @@ pub struct Hit {
     pub title: Option<String>,
     /// Where the query matched inside `title`, as character ranges.
     pub title_highlights: Vec<(usize, usize)>,
+    /// The tags, as first typed, in the order they were added.
+    pub tags: Vec<String>,
 }
 
 /// Indexes and searches screenshots.
@@ -161,9 +172,11 @@ pub struct Engine<R> {
 /// Most results a search returns.
 const MAX_RESULTS: i64 = 200;
 
-/// Bumped whenever the schema changes. An older index is rebuilt from
-/// scratch: it's a cache of the screenshots, which re-indexing restores.
-const SCHEMA_VERSION: i64 = 7;
+/// Bumped whenever the schema changes. From version 8 the index holds the
+/// user's tags, which can't be rebuilt: change it only by migrating in place,
+/// and refuse (never drop) an index from a newer version. Versions below 5
+/// predate any user data and are still rebuilt.
+const SCHEMA_VERSION: i64 = 8;
 
 /// Version 5 to 6, in place: the app clue columns. Rebuilding would mean
 /// reading every screenshot again, which takes minutes.
@@ -221,7 +234,6 @@ const SCHEMA: &str = "
         reviewed   INTEGER NOT NULL DEFAULT 0
     );
     -- Normalized copies of everything searchable; rowid = screenshot.id.
-    -- tags stay empty until the ticket that fills them.
     CREATE VIRTUAL TABLE search_index
         USING fts5(name, folder, body, app, title, tags, tokenize = 'trigram');
     -- The same text split into whole words, for 1–2 character terms.
@@ -246,15 +258,23 @@ impl<R: TextRecognizer> Engine<R> {
 
     fn with_connection(db: Connection, recognizer: R, clock: Box<dyn Clock>) -> Result<Self> {
         let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version == 5 || version == 6 {
+        if version > SCHEMA_VERSION {
+            return Err(EngineError::NewerVersion(version));
+        }
+        if (5..SCHEMA_VERSION).contains(&version) {
             let tx = db.unchecked_transaction()?;
             if version == 5 {
                 db.execute_batch(MIGRATE_5_TO_6)?;
             }
-            db.execute_batch(game::MIGRATE_6_TO_7)?;
+            if version <= 6 {
+                db.execute_batch(game::MIGRATE_6_TO_7)?;
+            }
+            db.execute_batch(tags::MIGRATE_7_TO_8)?;
             db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         } else if version != SCHEMA_VERSION {
+            // Below 5: from before any user data existed.
+            let tx = db.unchecked_transaction()?;
             db.execute_batch(
                 "DROP TABLE IF EXISTS game_session;
                  DROP TABLE IF EXISTS screenshot;
@@ -262,7 +282,9 @@ impl<R: TextRecognizer> Engine<R> {
                  DROP TABLE IF EXISTS search_words;",
             )?;
             db.execute_batch(SCHEMA)?;
+            db.execute_batch(tags::MIGRATE_7_TO_8)?;
             db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.commit()?;
         }
         Ok(Self {
             db,
@@ -449,13 +471,15 @@ fn write_search_rows(
     app: &str,
     title: &str,
 ) -> Result<()> {
+    // A re-read file keeps its tags: they live in their own tables.
+    let tags = tags::searchable(db, id)?;
     for table in ["search_index", "search_words"] {
         db.execute(
             &format!(
                 "INSERT INTO {table} (rowid, name, folder, body, app, title, tags)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, '')"
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"
             ),
-            params![id, name, folder, body, app, title],
+            params![id, name, folder, body, app, title, tags],
         )?;
     }
     Ok(())
@@ -1376,11 +1400,23 @@ mod tests {
 
     impl Live {
         fn new(ocr: FakeOcr) -> Self {
+            Self::with_engine(ocr, |ocr, clock| {
+                Engine::open_in_memory(ocr, clock).unwrap()
+            })
+        }
+
+        /// On a database file, for tests that tag (a tagger has its own connection).
+        fn at(db: &Path, ocr: FakeOcr) -> Self {
+            Self::with_engine(ocr, |ocr, clock| Engine::open(db, ocr, clock).unwrap())
+        }
+
+        fn with_engine(
+            ocr: FakeOcr,
+            open: impl FnOnce(FakeOcr, StepClock) -> Engine<FakeOcr>,
+        ) -> Self {
             let disk = FakeDisk::default();
             let clock = StepClock(Rc::new(Cell::new(NOW * 1000)));
-            let engine = Engine::open_in_memory(ocr, clock.clone())
-                .unwrap()
-                .with_probe(disk.clone());
+            let engine = open(ocr, clock.clone()).with_probe(disk.clone());
             Self {
                 engine,
                 disk,
@@ -3416,5 +3452,348 @@ mod tests {
         drop(engine);
         let engine = Engine::open(&db, FakeOcr::new(&["en-US"]), fixed_clock()).unwrap();
         assert_eq!(engine.open_session_pids().unwrap(), vec![42]);
+    }
+
+    // ---- tags ----
+
+    const SHOT_A: &str = r"C:\Shots\a.png";
+    const SHOT_B: &str = r"C:\Shots\b.png";
+    const SHOT_C: &str = r"C:\Shots\c.png";
+
+    /// A file-backed index (a tagger needs its own connection) with the
+    /// screenshots indexed, `(path, text, app_exe)`.
+    fn tagged_index(dir: &TempDir, shots: &[(&str, &str, &str)]) -> (Engine<FakeOcr>, Tagger) {
+        let db = dir.join("lakta.db");
+        let mut ocr = FakeOcr::new(&["en-US"]);
+        for (path, text, _) in shots {
+            ocr = ocr.reads(path, "en-US", 0, text);
+        }
+        let engine = Engine::open(&db, ocr, fixed_clock()).unwrap();
+        for (path, _, exe) in shots {
+            engine.index_file(Path::new(path), NOW).unwrap();
+            engine
+                .db
+                .execute(
+                    "UPDATE screenshot SET app_exe = ?2 WHERE path = ?1",
+                    params![path, exe],
+                )
+                .unwrap();
+        }
+        let tagger = Tagger::open(&db).unwrap();
+        (engine, tagger)
+    }
+
+    fn id_of(engine: &Engine<FakeOcr>, path: &str) -> i64 {
+        engine
+            .search("")
+            .unwrap()
+            .iter()
+            .find(|hit| hit.path == Path::new(path))
+            .unwrap()
+            .id
+    }
+
+    #[test]
+    fn a_tag_makes_a_screenshot_findable_and_ranks_above_ocr_text() {
+        let dir = TempDir::new("lakta-tags-rank");
+        let (engine, tagger) = tagged_index(
+            &dir,
+            &[
+                (SHOT_A, "the ace of spades ace ace", ""),
+                (SHOT_B, "nothing relevant", ""),
+            ],
+        );
+        let b = id_of(&engine, SHOT_B);
+        assert_eq!(paths(&engine.search("ace").unwrap()), vec![SHOT_A]);
+
+        let changed = tagger.add(&[b], "Ace").unwrap();
+
+        assert_eq!(changed, vec![(b, vec!["Ace".to_owned()])]);
+        let hits = engine.search("ace").unwrap();
+        assert_eq!(paths(&hits), vec![SHOT_B, SHOT_A]);
+        assert_eq!(hits[0].tags, vec!["Ace"]);
+        assert!(hits[1].tags.is_empty());
+    }
+
+    #[test]
+    fn a_two_letter_tag_is_found_too() {
+        let dir = TempDir::new("lakta-tags-short");
+        let (engine, tagger) = tagged_index(&dir, &[(SHOT_A, "nothing", "")]);
+        let a = id_of(&engine, SHOT_A);
+
+        tagger.add(&[a], "GG").unwrap();
+
+        assert_eq!(paths(&engine.search("gg").unwrap()), vec![SHOT_A]);
+    }
+
+    #[test]
+    fn a_removed_tag_no_longer_matches() {
+        let dir = TempDir::new("lakta-tags-remove");
+        let (engine, tagger) = tagged_index(&dir, &[(SHOT_A, "nothing", "")]);
+        let a = id_of(&engine, SHOT_A);
+        tagger.add(&[a], "Ace").unwrap();
+        tagger.add(&[a], "Win").unwrap();
+
+        let changed = tagger.remove(&[a], "ACE").unwrap();
+
+        assert_eq!(changed, vec![(a, vec!["Win".to_owned()])]);
+        assert!(engine.search("ace").unwrap().is_empty());
+        assert_eq!(paths(&engine.search("win").unwrap()), vec![SHOT_A]);
+        // Removing it again changes nothing.
+        assert!(tagger.remove(&[a], "ace").unwrap().is_empty());
+    }
+
+    #[test]
+    fn spellings_of_a_tag_are_one_tag_and_the_first_is_kept() {
+        let dir = TempDir::new("lakta-tags-normalize");
+        let (engine, tagger) = tagged_index(
+            &dir,
+            &[
+                (SHOT_A, "one", ""),
+                (SHOT_B, "two", ""),
+                (SHOT_C, "three", ""),
+            ],
+        );
+        let (a, b, c) = (
+            id_of(&engine, SHOT_A),
+            id_of(&engine, SHOT_B),
+            id_of(&engine, SHOT_C),
+        );
+
+        tagger.add(&[a], "Ace").unwrap();
+        let again = tagger.add(&[b], " ACE ").unwrap();
+        tagger.add(&[c], "ace").unwrap();
+
+        // Shown as first typed, whoever typed it later.
+        assert_eq!(again, vec![(b, vec!["Ace".to_owned()])]);
+        assert_eq!(engine.search("ace").unwrap().len(), 3);
+        assert!(
+            engine
+                .search("ace")
+                .unwrap()
+                .iter()
+                .all(|h| h.tags == ["Ace"])
+        );
+        // Adding it where it already is changes nothing.
+        assert!(tagger.add(&[a], "ace").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_tag_is_trimmed_and_between_1_and_40_characters() {
+        let dir = TempDir::new("lakta-tags-bad");
+        let (engine, tagger) = tagged_index(&dir, &[(SHOT_A, "one", "")]);
+        let a = id_of(&engine, SHOT_A);
+
+        assert!(matches!(tagger.add(&[a], "   "), Err(EngineError::BadTag)));
+        assert!(matches!(tagger.add(&[a], ""), Err(EngineError::BadTag)));
+        assert!(matches!(
+            tagger.add(&[a], &"x".repeat(41)),
+            Err(EngineError::BadTag)
+        ));
+        assert!(tagger.add(&[a], &"x".repeat(40)).is_ok());
+        let spaced = tagger.add(&[a], "  red   car ").unwrap();
+        assert_eq!(spaced[0].1, vec!["x".repeat(40), "red car".to_owned()]);
+    }
+
+    #[test]
+    fn suggestions_follow_the_app_then_fall_back_to_all_tags() {
+        let dir = TempDir::new("lakta-tags-suggest");
+        let (engine, tagger) = tagged_index(
+            &dir,
+            &[
+                (SHOT_A, "a", "game.exe"),
+                (SHOT_B, "b", "game.exe"),
+                (SHOT_C, "c", "mail.exe"),
+                (r"C:\Shots\d.png", "d", ""),
+            ],
+        );
+        let (a, b, c) = (
+            id_of(&engine, SHOT_A),
+            id_of(&engine, SHOT_B),
+            id_of(&engine, SHOT_C),
+        );
+        let d = id_of(&engine, r"C:\Shots\d.png");
+        tagger.add(&[a, b], "Win").unwrap();
+        tagger.add(&[a], "Ace").unwrap();
+        tagger.add(&[c], "Bill").unwrap();
+        tagger.add(&[c], "Win").unwrap();
+
+        // Most used with the app first.
+        assert_eq!(tagger.suggestions(a).unwrap(), vec!["Win", "Ace"]);
+        assert_eq!(tagger.suggestions(c).unwrap(), vec!["Bill", "Win"]);
+        // No app: the most used overall (Win has 3 screenshots).
+        assert_eq!(tagger.suggestions(d).unwrap()[0], "Win");
+        assert_eq!(tagger.suggestions(d).unwrap().len(), 3);
+
+        // An app with no tags of its own gets the overall ones.
+        engine
+            .db
+            .execute(
+                "UPDATE screenshot SET app_exe = 'new.exe' WHERE id = ?1",
+                [d],
+            )
+            .unwrap();
+        assert_eq!(tagger.suggestions(d).unwrap()[0], "Win");
+    }
+
+    #[test]
+    fn at_most_eight_suggestions() {
+        let dir = TempDir::new("lakta-tags-eight");
+        let (engine, tagger) = tagged_index(&dir, &[(SHOT_A, "a", "")]);
+        let a = id_of(&engine, SHOT_A);
+        for n in 0..12 {
+            tagger.add(&[a], &format!("tag{n}")).unwrap();
+        }
+
+        assert_eq!(tagger.suggestions(a).unwrap().len(), 8);
+    }
+
+    #[test]
+    fn reindexing_a_changed_file_keeps_its_tags_searchable() {
+        let dir = TempDir::new("lakta-tags-reindex");
+        let (engine, tagger) = tagged_index(&dir, &[(SHOT_A, "first words", "")]);
+        let a = id_of(&engine, SHOT_A);
+        tagger.add(&[a], "Keeper").unwrap();
+
+        engine.index_file(Path::new(SHOT_A), NOW + 5).unwrap();
+
+        let hits = engine.search("keeper").unwrap();
+        assert_eq!(paths(&hits), vec![SHOT_A]);
+        assert_eq!(hits[0].tags, vec!["Keeper"]);
+    }
+
+    #[test]
+    fn deleting_a_screenshot_removes_its_links_and_unused_tags() {
+        let dir = TempDir::new("lakta-tags-delete");
+        let db = dir.join("lakta.db");
+        let live = Live::at(
+            &db,
+            FakeOcr::new(&["en-US"])
+                .reads(BILL, "en-US", 0, "one")
+                .reads(RENAMED, "en-US", 0, "two"),
+        );
+        for path in [BILL, RENAMED] {
+            live.disk.put(path, 4000, T0);
+            live.engine.file_changed(Path::new(path)).unwrap();
+        }
+        live.run_for(5000);
+        let engine = &live.engine;
+        let (a, b) = (id_of(engine, BILL), id_of(engine, RENAMED));
+        let tagger = Tagger::open(&db).unwrap();
+        tagger.add(&[a], "Only").unwrap();
+        tagger.add(&[a, b], "Both").unwrap();
+
+        live.disk.delete(BILL);
+        live.engine.file_removed(Path::new(BILL)).unwrap();
+        live.run_for(10_000);
+
+        let count = |sql: &str| -> i64 { engine.db.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(count("SELECT COUNT(*) FROM screenshot_tag"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM tag"), 1);
+        assert_eq!(tagger.suggestions(b).unwrap(), vec!["Both"]);
+    }
+
+    #[test]
+    fn a_move_keeps_its_tags() {
+        let dir = TempDir::new("lakta-tags-move");
+        let db = dir.join("lakta.db");
+        let live = Live::at(
+            &db,
+            FakeOcr::new(&["en-US"])
+                .reads(BILL, "en-US", 0, "electricity invoice")
+                .reads(RENAMED, "en-US", 0, "WRONG fresh read"),
+        );
+        live.disk.put(BILL, 4000, T0);
+        live.engine.file_changed(Path::new(BILL)).unwrap();
+        live.run_for(5000);
+        let id = id_of(&live.engine, BILL);
+        Tagger::open(&db).unwrap().add(&[id], "Keeper").unwrap();
+
+        live.disk.rename(BILL, RENAMED);
+        live.engine.file_removed(Path::new(BILL)).unwrap();
+        live.engine.file_changed(Path::new(RENAMED)).unwrap();
+        assert_eq!(only(live.run_for(10_000)), vec![moved(BILL, RENAMED)]);
+
+        let hits = live.engine.search("keeper").unwrap();
+        assert_eq!(paths(&hits), vec![RENAMED]);
+        assert_eq!(hits[0].id, id);
+        assert_eq!(hits[0].tags, vec!["Keeper"]);
+    }
+
+    /// Version 7: game sessions, before tags.
+    const SCHEMA_V7: &str = "
+        CREATE TABLE screenshot (
+            id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            text TEXT NOT NULL, words TEXT NOT NULL, width INTEGER NOT NULL,
+            height INTEGER NOT NULL, captured_at INTEGER NOT NULL,
+            size INTEGER NOT NULL DEFAULT 0, modified INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'indexed'
+                CHECK (status IN ('pending', 'indexed', 'failed', 'skipped_cloud')),
+            content_hash TEXT, app TEXT, app_exe TEXT, title TEXT, game_session_id INTEGER);
+        CREATE TABLE game_session (
+            id INTEGER PRIMARY KEY, exe TEXT NOT NULL COLLATE NOCASE, app TEXT NOT NULL,
+            pid INTEGER NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER,
+            reviewed INTEGER NOT NULL DEFAULT 0);
+        CREATE VIRTUAL TABLE search_index
+            USING fts5(name, folder, body, app, title, tags, tokenize = 'trigram');
+        CREATE VIRTUAL TABLE search_words
+            USING fts5(name, folder, body, app, title, tags, tokenize = 'unicode61');
+        INSERT INTO screenshot (id, path, text, words, width, height, captured_at)
+            VALUES (1, 'C:\\Shots\\old.png', 'electricity invoice', '[]', 10, 10, 1000);
+        INSERT INTO search_index (rowid, name, folder, body, app, title, tags)
+            VALUES (1, 'old.png', 'shots', 'electricity invoice', '', '', '');
+        INSERT INTO search_words (rowid, name, folder, body, app, title, tags)
+            VALUES (1, 'old.png', 'shots', 'electricity invoice', '', '', '');
+        PRAGMA user_version = 7;";
+
+    #[test]
+    fn a_version_7_index_is_migrated_in_place_and_can_be_tagged() {
+        let dir = TempDir::new("lakta-engine-v7");
+        let db = dir.join("lakta.db");
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch(SCHEMA_V7)
+            .unwrap();
+
+        let engine = Engine::open(&db, FakeOcr::new(&["en-US"]), fixed_clock()).unwrap();
+
+        let hits = engine.search("electricity").unwrap();
+        assert_eq!(paths(&hits), vec![r"C:\Shots\old.png"]);
+        let tagger = Tagger::open(&db).unwrap();
+        tagger.add(&[hits[0].id], "Bills").unwrap();
+        assert_eq!(engine.search("bills").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_newer_index_is_refused_and_left_intact() {
+        let dir = TempDir::new("lakta-tags-newer");
+        let (engine, tagger) = tagged_index(&dir, &[(SHOT_A, "words", "")]);
+        let a = id_of(&engine, SHOT_A);
+        tagger.add(&[a], "Keeper").unwrap();
+        drop((engine, tagger));
+        let db = dir.join("lakta.db");
+        Connection::open(&db)
+            .unwrap()
+            .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+
+        let opened = Engine::open(&db, FakeOcr::new(&["en-US"]), fixed_clock());
+        assert!(matches!(opened, Err(EngineError::NewerVersion(_))));
+        assert!(matches!(
+            Searcher::open(&db, fixed_clock()),
+            Err(EngineError::NewerVersion(_))
+        ));
+        assert!(matches!(
+            Tagger::open(&db),
+            Err(EngineError::NewerVersion(_))
+        ));
+
+        // Nothing was dropped: back at the current version, the tag is there.
+        let conn = Connection::open(&db).unwrap();
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+            .unwrap();
+        drop(conn);
+        let engine = Engine::open(&db, FakeOcr::new(&["en-US"]), fixed_clock()).unwrap();
+        assert_eq!(engine.search("keeper").unwrap()[0].tags, vec!["Keeper"]);
     }
 }

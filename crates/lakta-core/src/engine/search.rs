@@ -22,6 +22,16 @@ pub(super) const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 /// are fetched with `Searcher::marks` when they scroll into view.
 const INLINE_MARKS: usize = 40;
 
+/// Fails if the index was made by a newer Lakta, whose tables this build
+/// can't know how to read or keep intact.
+pub(super) fn check_not_newer(db: &Connection) -> Result<()> {
+    let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version > super::SCHEMA_VERSION {
+        return Err(super::EngineError::NewerVersion(version));
+    }
+    Ok(())
+}
+
 /// A screenshot's whole OCR text and where a query matches in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkedText {
@@ -55,6 +65,7 @@ impl Searcher {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         db.busy_timeout(BUSY_TIMEOUT)?;
+        check_not_newer(&db)?;
         Ok(Self {
             db,
             clock: Box::new(clock),
@@ -219,6 +230,7 @@ pub(super) fn search(
             app,
             title,
             title_highlights,
+            tags: super::tags::display_names(db, id)?,
         });
     }
 

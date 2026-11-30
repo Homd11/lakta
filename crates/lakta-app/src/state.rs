@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use lakta_core::engine::Searcher;
+use lakta_core::engine::{Searcher, Tagger};
 use lakta_windows::hotkey::Listener;
 
 use crate::indexer;
@@ -29,6 +29,8 @@ pub struct AppState {
     /// A second one for the `lakta` protocol, so loading pictures never
     /// waits behind a search.
     pub picture_searcher: Mutex<Searcher>,
+    /// Adds and removes tags on its own connection (the indexer owns the engine).
+    pub tagger: Mutex<Tagger>,
     pub settings: Mutex<Settings>,
     pub status: Mutex<StatusDto>,
     pub indexer: indexer::Handle,

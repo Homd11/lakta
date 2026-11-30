@@ -38,6 +38,8 @@ pub struct HitDto {
     pub app: Option<String>,
     pub title: Option<String>,
     pub title_highlights: Vec<(usize, usize)>,
+    /// Its tags, as first typed.
+    pub tags: Vec<String>,
 }
 
 /// A hit in the window's shape. `modified` (Unix milliseconds) goes into the
@@ -67,7 +69,52 @@ pub fn hit_dto(hit: Hit, modified: i64) -> HitDto {
         app: hit.app,
         title: hit.title,
         title_highlights: hit.title_highlights,
+        tags: hit.tags,
     }
+}
+
+/// One entry of the reply to `addTag()` and `removeTag()`.
+#[derive(Debug, Serialize)]
+pub struct TagsDto {
+    id: i64,
+    tags: Vec<String>,
+}
+
+fn tag_reply(changed: Vec<(i64, Vec<String>)>) -> Vec<TagsDto> {
+    changed
+        .into_iter()
+        .map(|(id, tags)| TagsDto { id, tags })
+        .collect()
+}
+
+/// A short message for the window. Never includes the tag text.
+fn tag_error(error: lakta_core::engine::EngineError) -> String {
+    error.to_string()
+}
+
+#[tauri::command]
+pub async fn add_tag(
+    state: State<'_, AppState>,
+    ids: Vec<i64>,
+    tag: String,
+) -> Result<Vec<TagsDto>, String> {
+    let changed = lock(&state.tagger).add(&ids, &tag).map_err(tag_error)?;
+    Ok(tag_reply(changed))
+}
+
+#[tauri::command]
+pub async fn remove_tag(
+    state: State<'_, AppState>,
+    ids: Vec<i64>,
+    tag: String,
+) -> Result<Vec<TagsDto>, String> {
+    let changed = lock(&state.tagger).remove(&ids, &tag).map_err(tag_error)?;
+    Ok(tag_reply(changed))
+}
+
+#[tauri::command]
+pub async fn tag_suggestions(state: State<'_, AppState>, id: i64) -> Result<Vec<String>, String> {
+    lock(&state.tagger).suggestions(id).map_err(tag_error)
 }
 
 /// The reply to `init()`.
@@ -300,7 +347,36 @@ mod tests {
             app: None,
             title: None,
             title_highlights: Vec::new(),
+            tags: vec!["Ace".to_owned()],
         }
+    }
+
+    #[test]
+    fn a_hit_carries_its_tags_as_first_typed() {
+        let json = serde_json::to_value(hit_dto(hit(r"C:\Shots\a.png"), 7)).unwrap();
+
+        assert_eq!(json["tags"], serde_json::json!(["Ace"]));
+    }
+
+    #[test]
+    fn a_tag_reply_is_id_and_tags_per_screenshot() {
+        let reply = tag_reply(vec![
+            (3, vec!["Ace".to_owned(), "Win".to_owned()]),
+            (4, vec![]),
+        ]);
+
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            serde_json::json!([{ "id": 3, "tags": ["Ace", "Win"] }, { "id": 4, "tags": [] }])
+        );
+    }
+
+    #[test]
+    fn tag_errors_are_short_plain_messages() {
+        assert_eq!(
+            tag_error(lakta_core::engine::EngineError::BadTag),
+            "a tag must be 1 to 40 characters"
+        );
     }
 
     fn shot(path: &str) -> Screenshot {

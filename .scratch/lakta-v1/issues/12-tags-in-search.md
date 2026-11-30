@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-- [ ] A tag added from the search window makes the screenshot findable by that tag, ranked above OCR-only matches.
-- [ ] A removed tag no longer matches.
-- [ ] Suggestions for an app list its most-used tags.
-- [ ] Tags are normalized, so `Ace` and `ace` are the same tag.
+- [x] A tag added from the search window makes the screenshot findable by that tag, ranked above OCR-only matches.
+- [x] A removed tag no longer matches.
+- [x] Suggestions for an app list its most-used tags.
+- [x] Tags are normalized, so `Ace` and `ace` are the same tag.
