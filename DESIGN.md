@@ -134,9 +134,11 @@ Sentence case everywhere. No capitals for labels, no tracking, no eyebrows.
   side. It is the focal point, so its picture is always larger than any tile.
   - The picture with its marks: wide images show whole, tall ones are cropped
     to 0.6 around the match, at most 260px tall.
-  - The file name, the friendly time ("Today at 2:32 PM"), and the folder's
-    short name ("Screenshots"). The full path is the folder's tooltip, never
-    printed.
+  - The file name, then the app and window title that were in front when it
+    was taken (the title marked where the search matched it), the friendly time
+    ("Today at 2:32 PM"), and the folder's short name ("Screenshots"). The full
+    path is the folder's tooltip, never printed. A screenshot without a clue
+    (found at startup, or taken in a private browser window) skips those lines.
   - Below them, the screenshot's whole OCR text in a `--canvas` block that
     fills the rest of the pane and scrolls on its own. It opens at the first
     match, with every match marked, and uses `dir="auto"`. With no text:
@@ -183,9 +185,10 @@ English because that is what the keys say.
 `--edge` line is drawn over the image (graphite at 16% in light, near-white at
 14% in dark), so every screenshot keeps an outline on either theme. There's no
 dimming or overlay: every tile shows its screenshot as it is.
-- Hover: edge turns `--pencil`, and a small `--sheet` label with the time
-  appears at the bottom start corner ("2:32 PM", "Yesterday", "28 Nov"). The
-  bottom end corner stays free for the app badge (ticket 10).
+- Hover: edge turns `--pencil`, and two small `--raised` labels appear: the
+  time at the bottom start corner ("2:32 PM", "Yesterday", "28 Nov") and the
+  app that was in front at the bottom end corner ("Google Chrome"). A tile
+  narrower than 150px keeps only the time.
 - Selected: 2px `--ink` ring, 3px outside the edge, so it never touches a
   bright image.
 - Loading: the tile's shape filled with `--card`. No shimmer.

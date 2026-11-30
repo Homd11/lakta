@@ -55,5 +55,6 @@
   "failed.open.missing": "Couldn't open: the file was moved or deleted.",
   "failed.reveal.missing": "Couldn't show it: the file was moved or deleted.",
   "failed.busy": "Couldn't copy: another app is using the clipboard. Try again.",
-  "failed.other": "That didn't work. Try again."
+  "failed.other": "That didn't work. Try again.",
+  "tile.labelApp": "{name}, {app}, {when}"
 }

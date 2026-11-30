@@ -290,7 +290,32 @@ body {
   visibility: hidden;
 }
 
-.tile:hover .tile-time { visibility: visible; }
+.tile-app {
+  position: absolute;
+  inset-block-end: 6px;
+  inset-inline-end: 6px;
+  max-width: 55%;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--graphite);
+  font-size: var(--key-size);
+  line-height: var(--key-line);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  visibility: hidden;
+}
+
+.tile:hover .tile-time,
+.tile:hover .tile-app { visibility: visible; }
+
+/* A tile too narrow for both labels keeps the time. */
+.tile { container-type: inline-size; }
+@container (width < 150px) {
+  .tile-app { display: none; }
+}
 
 /* Image coordinates are physical, so marks use left/top even in Arabic. */
 .mark {
@@ -424,6 +449,19 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.app,
+.window-title {
+  margin: 0;
+  font-size: var(--meta-size);
+  line-height: var(--meta-line);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app { color: var(--graphite); }
+.window-title { color: var(--pencil); }
 
 .when,
 .folder {

@@ -102,6 +102,8 @@ function surface(width, height) {
 const SHOTS = [
   {
     key: "game",
+    app: "Arena",
+    title: "Arena",
     minutesAgo: 12,
     folder: "C:\\Users\\you\\Videos\\Captures",
     name: (d) => `Arena ${d.date} ${d.time.replaceAll(":", "-")}.png`,
@@ -132,6 +134,8 @@ const SHOTS = [
   },
   {
     key: "chat-en",
+    app: "Squad Chat",
+    title: "general - Squad Chat",
     minutesAgo: 40,
     width: 1920,
     height: 1080,
@@ -167,6 +171,8 @@ const SHOTS = [
   },
   {
     key: "button",
+    app: "Browser",
+    title: "Billing - Browser",
     minutesAgo: 75,
     width: 260,
     height: 84,
@@ -178,6 +184,8 @@ const SHOTS = [
   },
   {
     key: "chat-ar",
+    app: "Messages",
+    title: "مكتب المحاسبة",
     minutesAgo: 130,
     width: 1920,
     height: 1080,
@@ -223,6 +231,8 @@ const SHOTS = [
   },
   {
     key: "order",
+    app: "Browser",
+    title: "Order confirmed - Market Lane - Browser",
     minutesAgo: 200,
     width: 1440,
     height: 900,
@@ -250,6 +260,8 @@ const SHOTS = [
   },
   {
     key: "code",
+    app: "Code Editor",
+    title: "invoice.rs - billing - Code Editor",
     minutesAgo: 60 * 26,
     width: 1920,
     height: 1080,
@@ -291,6 +303,8 @@ const SHOTS = [
   },
   {
     key: "sheet",
+    app: "Spreadsheets",
+    title: "Invoices November.xlsx - Spreadsheets",
     minutesAgo: 60 * 28,
     width: 1920,
     height: 1080,
@@ -343,6 +357,8 @@ const SHOTS = [
   },
   {
     key: "error",
+    app: "Backup",
+    title: "Backup",
     minutesAgo: 60 * 30,
     width: 640,
     height: 300,
@@ -401,6 +417,8 @@ const SHOTS = [
   },
   {
     key: "boarding",
+    app: "Browser",
+    title: "Boarding pass LK 204 - Browser",
     minutesAgo: 60 * 50,
     width: 1200,
     height: 560,
@@ -423,6 +441,8 @@ const SHOTS = [
   },
   {
     key: "recipe",
+    app: "Browser",
+    title: "طريقة عمل الكشري المصري - Browser",
     minutesAgo: 60 * 74,
     width: 1366,
     height: 768,
@@ -445,6 +465,8 @@ const SHOTS = [
   },
   {
     key: "wifi",
+    app: "Settings",
+    title: "Settings",
     minutesAgo: 60 * 76,
     width: 800,
     height: 480,
@@ -493,6 +515,8 @@ const SHOTS = [
   },
   {
     key: "call",
+    app: "Meetings",
+    title: "Weekly sync | Meetings",
     minutesAgo: 60 * 24 * 8,
     width: 3440,
     height: 1440,
@@ -515,6 +539,8 @@ const SHOTS = [
   },
   {
     key: "notes",
+    app: "Browser",
+    title: "Release notes - Browser",
     minutesAgo: 60 * 24 * 12,
     width: 1080,
     height: 5200,
@@ -544,6 +570,8 @@ const SHOTS = [
   },
   {
     key: "photo",
+    app: "Photos",
+    title: "Lake.jpg - Photos",
     minutesAgo: 60 * 24 * 21,
     width: 1920,
     height: 1080,
@@ -624,6 +652,8 @@ async function render(spec, now) {
     image: URL.createObjectURL(image),
     words,
     lines,
+    app: spec.app ?? null,
+    title: spec.title ?? null,
   };
 }
 
@@ -632,7 +662,8 @@ function search(library, query) {
   const results = [];
   for (const shot of library) {
     const matchesWord = (word, term) => matchRanges(word.text, term).length > 0;
-    if (!terms.every((term) => shot.words.some((word) => matchesWord(word, term)))) continue;
+    const inClue = (term) => [shot.app, shot.title].some((text) => text && matchRanges(text, term).length > 0);
+    if (!terms.every((term) => shot.words.some((word) => matchesWord(word, term)) || inClue(term))) continue;
     const scored = shot.lines
       .map((line) => ({ line, ranges: terms.flatMap((term) => matchRanges(line, term)) }))
       .filter(({ ranges }) => ranges.length)
@@ -644,7 +675,8 @@ function search(library, query) {
       snippet: best?.line ?? null,
       highlights: (best?.ranges ?? []).sort((a, b) => a[0] - b[0]),
       marks: marked.map((word) => [word.x / shot.width, word.y / shot.height, word.w / shot.width, word.h / shot.height]),
-      score: marked.length,
+      titleHighlights: shot.title ? terms.flatMap((term) => matchRanges(shot.title, term)).sort((a, b) => a[0] - b[0]) : [],
+      score: marked.length + (terms.some(inClue) ? 1 : 0),
     });
   }
   return results.sort((a, b) => b.score - a.score || b.capturedAt - a.capturedAt);
@@ -675,7 +707,7 @@ export async function createMock(params) {
     publish();
   }, 1500);
 
-  const strip = ({ words, lines, ...hit }) => ({ ...hit, snippet: null, highlights: [], marks: [] });
+  const strip = ({ words, lines, ...hit }) => ({ ...hit, snippet: null, highlights: [], marks: [], titleHighlights: [] });
   const clean = ({ words, lines, score, ...hit }) => hit;
   // The real app sends word boxes for the top 40; the mock sends 4, so the
   // fetch-as-you-scroll path gets exercised with only 16 screenshots.

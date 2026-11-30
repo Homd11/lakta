@@ -17,6 +17,9 @@
 //           capturedAt,          Unix seconds
 //           thumb,               URL of a small cached copy (the app's protocol)
 //           image,               URL of the full image (the app's protocol)
+//           app, title,          the app and window title in front when it
+//                                was taken, or null (no clue, or private browsing)
+//           titleHighlights,     [[start, end], ...] character ranges in title
 //           snippet,             the matched line, or null
 //           highlights,          [[start, end], ...] character ranges in snippet
 //           marks }              [[x, y, w, h], ...] matched word boxes as

@@ -166,7 +166,9 @@ function tile(hit, index, width, height, row) {
     id: `hit-${index}`,
     role: "option",
     "aria-selected": "false",
-    "aria-label": t("tile.label", { name: hit.name, when: whenText(hit.capturedAt) }),
+    "aria-label": hit.app
+      ? t("tile.labelApp", { name: hit.name, app: hit.app, when: whenText(hit.capturedAt) })
+      : t("tile.label", { name: hit.name, when: whenText(hit.capturedAt) }),
   });
   node.dataset.index = index;
   node.style.width = `${width}px`;
@@ -178,6 +180,8 @@ function tile(hit, index, width, height, row) {
   });
   // The time shows on hover; the end of the tile stays free for the app badge.
   node.append(image, el("span", { class: "tile-time", "aria-hidden": "true", text: shortWhen(hit.capturedAt) }));
+  // The app that was in front when it was taken, in the corner kept for it.
+  if (hit.app) node.append(el("span", { class: "tile-app", "aria-hidden": "true", dir: "auto", text: hit.app }));
   node.addEventListener("mousedown", (event) => {
     event.preventDefault(); // keep the caret in the search box
     inResults = true;
@@ -490,8 +494,18 @@ function renderPreview() {
   });
   frame.append(image);
 
+  // The app and window title in front when it was taken: the title is
+  // marked like the text when the search matched it.
+  const clue = [];
+  if (hit.app) clue.push(el("p", { class: "app", title: hit.app }, [el("bdi", { text: hit.app })]));
+  if (hit.title) {
+    const title = el("p", { class: "window-title", dir: "auto", title: hit.title });
+    fillHighlighted(title, hit.title, hit.titleHighlights);
+    clue.push(title);
+  }
   const meta = el("div", { class: "meta" }, [
     el("p", { class: "name", title: hit.name }, [el("bdi", { text: hit.name })]),
+    ...clue,
     el("p", { class: "when", text: whenText(hit.capturedAt) }),
     // The short folder name; the full path is in the tooltip.
     el("p", { class: "folder", title: hit.path }, [el("bdi", { text: shortFolder(hit.folder) })]),
