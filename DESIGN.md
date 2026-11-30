@@ -240,6 +240,19 @@ Errors say what happened and what to do. Arabic is Modern Standard Arabic,
 written fresh rather than translated word for word, with correct plural forms
 through `Intl.PluralRules`.
 
+## Logo
+
+The "marked line": lines of text on an ink tile, one of them highlighted. It
+is the moment the app exists for, a found word marked in yellow.
+
+- `crates/lakta-app/icons/icon.svg` is the app icon. Its lines are rounded and
+  its highlighter stroke is chisel-cut.
+- `crates/lakta-app/icons/tray.svg` is the same mark cut to whole pixels, so it
+  stays sharp at 16 px. Its solid tile reads on light and dark taskbars alike,
+  so there is one tray icon, not two.
+- Colours: `--ink` `#2447C9` tile, `#AFC0FF` text lines, `--marker` `#FFE03A`
+  stroke.
+
 ## Gate against generic defaults
 
 Before adding anything to this window, check:
