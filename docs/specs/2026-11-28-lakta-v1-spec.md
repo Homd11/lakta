@@ -261,7 +261,7 @@ One function, applied both when indexing and when searching:
 - **Foreground tracking:** a `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` listener keeps the last foreground window that is *not* on an ignore list: the Snipping Tool and its screen-clipping overlay, Game Bar, the Windows shell, and Lakta itself. It reads only the exe name (via a limited query) and the window title, never game memory.
 - **Attaching the clue:** a screenshot that appears while Lakta is running gets the clue recorded at the moment the file was created. Screenshots found during reconciliation have no clue.
 - **Private windows:** the title is dropped when it contains a private-browsing marker (InPrivate, Incognito, Private Browsing, and Brave's equivalent).
-- **What counts as "in game":** the foreground app covers its whole monitor, or the notification state reports D3D fullscreen or busy; and it isn't a known browser or media player. In Settings, the user can mark any app as "game" or "not a game" to override this.
+- **What counts as "in game":** the foreground app covers its whole monitor, or the notification state reports exclusive D3D fullscreen (not "busy": that holds while any fullscreen window is open, even one behind, so it made every window look like a game); and it isn't a known browser, media player, or chat or call app (Discord, Zoom, Teams: fullscreen there is a stream or a shared screen). In Settings, the user can mark any app as "game" or "not a game" to override this.
 - **Game sessions:** a session starts when a game is first in front and ends when its process exits. Screenshots taken during the session are linked to it. When the session ends with at least one screenshot, the tag-review window opens.
 
 ### In-game hint and quick tag

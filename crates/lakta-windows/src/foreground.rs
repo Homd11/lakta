@@ -25,9 +25,7 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
-use windows::Win32::UI::Shell::{
-    QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
-};
+use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND, GetClassNameW,
     GetForegroundWindow, GetMessageW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, MSG,
@@ -226,7 +224,11 @@ fn process_id(window: HWND) -> u32 {
 }
 
 /// Whether `window` covers its whole monitor (the full monitor, not the work
-/// area), or Windows says a fullscreen game or a "busy" app is running.
+/// area), or Windows says an exclusive fullscreen game is running.
+///
+/// Windows' "busy" state is not used: it holds while any fullscreen window is
+/// open, even one behind or on another monitor, so with a fullscreen video
+/// somewhere every window in front looked like a game (seen live).
 fn is_fullscreen(window: HWND) -> bool {
     let mut rect = RECT::default();
     let mut info = MONITORINFO {
@@ -243,7 +245,7 @@ fn is_fullscreen(window: HWND) -> bool {
         && rect.bottom >= info.rcMonitor.bottom;
     // SAFETY: a plain query of the shell's state.
     let notified = unsafe { SHQueryUserNotificationState() }
-        .is_ok_and(|state| state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_BUSY);
+        .is_ok_and(|state| state == QUNS_RUNNING_D3D_FULL_SCREEN);
     covers || notified
 }
 
