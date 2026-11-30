@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use lakta_core::engine::{Engine, Outcome};
+use lakta_core::engine::{Engine, Outcome, WindowEvent};
 use lakta_core::lang::default_ocr_languages;
 use lakta_core::pool::{WorkerPool, default_workers, pump};
 use lakta_windows::files::WindowsFiles;
+use lakta_windows::foreground::{self, ForegroundTracker};
 use lakta_windows::ocr::{self, WindowsRecognizer};
 use lakta_windows::system::WindowsClock;
 use lakta_windows::watcher::{FileEvent, FolderChange, Poll, Waker, WatchedFolders};
@@ -141,11 +142,23 @@ fn thread_main(
         }
     };
 
+    // Which window is in front, for the app clue. Without it screenshots just
+    // have no clue. Never logged: titles are as personal as screenshot text.
+    let (window_tx, window_rx) = channel();
+    let tracker = foreground::start(move |event| {
+        let _ = window_tx.send(event);
+    });
+    if tracker.is_err() {
+        eprintln!("Could not watch the foreground window; new screenshots get no app clue.");
+    }
+
     let mut run = Loop {
         engine,
         pool,
         configured: configured.to_vec(),
         control_rx,
+        window_rx,
+        _tracker: tracker.ok(),
         error: None,
     };
     run.go(&mut folders, publish);
@@ -168,6 +181,9 @@ struct Loop {
     pool: WorkerPool,
     configured: Vec<PathBuf>,
     control_rx: Receiver<Control>,
+    /// Foreground-window changes from the tracker.
+    window_rx: Receiver<WindowEvent>,
+    _tracker: Option<ForegroundTracker>,
     /// Set when a database write failed; cleared by the next success.
     error: Option<String>,
 }
@@ -201,6 +217,9 @@ impl Loop {
 
             let mut check_now = false;
             let mut poll = folders.recv_timeout(wait);
+            // Before any file event is handled: the window that was in front
+            // when a screenshot appeared is already in the history.
+            self.take_window_events();
             loop {
                 match poll {
                     Poll::Event(FileEvent::Changed(path)) => {
@@ -277,6 +296,13 @@ impl Loop {
                 publish(dto.clone());
                 published = Some(dto);
             }
+        }
+    }
+
+    /// Hands the tracker's window changes to the engine.
+    fn take_window_events(&self) {
+        while let Ok(event) = self.window_rx.try_recv() {
+            self.engine.window_changed(event);
         }
     }
 
