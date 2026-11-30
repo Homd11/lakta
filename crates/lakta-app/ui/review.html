@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lakta</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="review.css">
+  <script type="module" src="review.js"></script>
+</head>
+<body>
+  <div class="review">
+    <header class="review-head" data-tauri-drag-region>
+      <div class="review-heading">
+        <h1 id="title" class="review-title"></h1>
+        <p id="summary" class="review-summary"></p>
+      </div>
+      <div class="review-selection">
+        <span id="selected-count"></span>
+        <button id="toggle-all" class="text-button" type="button"></button>
+      </div>
+    </header>
+    <main id="cards" class="review-cards" role="listbox" aria-multiselectable="true"></main>
+    <footer class="review-foot">
+      <div class="review-tagging">
+        <span id="tag-label" class="review-tag-label"></span>
+        <div id="offers" class="review-offers"></div>
+        <input id="new-tag" class="tag-field" type="text" dir="auto" maxlength="40" spellcheck="false" autocomplete="off">
+      </div>
+      <p id="message" class="review-message" role="status"></p>
+      <div class="review-buttons">
+        <button id="skip" class="button" type="button"></button>
+        <button id="save" class="button primary" type="button"></button>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>

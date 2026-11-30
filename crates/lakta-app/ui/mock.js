@@ -770,6 +770,17 @@ export async function createMock(params) {
       if (counts.size === 0) for (const item of library) for (const tag of item.tags) counts.set(tag, (counts.get(tag) ?? 0) + 1);
       return [...counts].sort((a, b) => b[1] - a[1]).map(([tag]) => tag);
     },
+    // A made-up session: the newest screenshots, as if taken in "Arena".
+    reviewSession: async () => {
+      if (params.has("noreview")) return null;
+      const shots = library.slice(0, 7).map(({ words, lines, ...shot }) => shot);
+      return {
+        session: { id: 1, app: "Arena", exe: "Arena.exe", startedAt: shots.at(-1).capturedAt, endedAt: shots[0].capturedAt },
+        shots: shots.reverse(),
+        suggestions: ["Ace", "Clutch", "Ranked", "Funny"],
+      };
+    },
+    finishReview: async () => {},
     resume: async () => {
       status.state = "reading";
       publish();

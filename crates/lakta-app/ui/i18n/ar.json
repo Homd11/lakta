@@ -65,5 +65,29 @@
   "tags.label": "الوسوم",
   "tags.add": "أضف وسمًا",
   "tags.remove": "إزالة الوسم {tag}",
-  "tags.suggested": "وسوم مقترحة"
+  "tags.suggested": "وسوم مقترحة",
+  "review.windowTitle": "وسم لقطات اللعب",
+  "review.title": "ضع وسومًا للقطات {app}",
+  "review.titleNoApp": "ضع وسومًا للقطات اللعب",
+  "review.summary": {
+    "zero": "لا لقطات",
+    "one": "لقطة واحدة، {when}",
+    "two": "لقطتان، من {when}",
+    "few": "{n} لقطات، من {when}",
+    "many": "{n} لقطة، من {when}",
+    "other": "{n} لقطة، من {when}"
+  },
+  "review.selected": "{selected} من {total} محددة",
+  "review.selectAll": "تحديد الكل",
+  "review.selectNone": "إلغاء التحديد",
+  "review.tagSelected": "ضع وسمًا للمحددة:",
+  "review.noneSelected": "حدد لقطات لتضع لها وسومًا.",
+  "review.noTags": "بلا وسوم",
+  "review.skip": "تخطٍّ",
+  "review.save": "حفظ",
+  "review.close": "إغلاق",
+  "review.saveFailed": "تعذّر حفظ الوسوم. حاول مرة أخرى.",
+  "review.empty.title": "لا توجد لقطات لعب لوسمها",
+  "review.empty.body": "تظهر هنا اللقطات التي تأخذها أثناء اللعب بعد إغلاق اللعبة.",
+  "tray.review": "وسم لقطات اللعب الأخيرة"
 }

@@ -267,6 +267,32 @@ stays, and the footer's count is replaced for 4 seconds by one short line
 saying what went wrong, in `--graphite`: "Couldn't copy: the file was moved
 or deleted." Nothing happens when there is no selected result.
 
+## Tag review window
+
+After a game closes with screenshots, a second window (960 × 640, created when
+needed and closed for good afterwards) shows that session's screenshots, oldest
+first, so they can be tagged in one go.
+
+- **Header** (`--raised`): "Tag your Arena screenshots", then "12 screenshots,
+  from Today at 8:10 PM". At the end: "12 of 12 selected" and a Select all /
+  Select none text button.
+- **Cards** on `--canvas`: a grid of 200px+ cards. Each picture shows whole
+  (contain) on its `--card`, with a round check at the start corner (filled
+  `--ink` when selected) and the same 2px `--ink` ring as the search window.
+  Under it are its tags as chips, removable, or "No tags". **Every card starts
+  selected**, because tagging the whole session is the usual case.
+- **Footer** (`--sheet`): "Tag the selected:", then suggested tags (`+` chips:
+  the tags used most with this game) and an "Add a tag" field, which apply to
+  every selected card. At the end are Skip and Save. Save is the only filled
+  `--ink` button in the app. With nothing selected, the label says "Select
+  screenshots to tag them." and the field is disabled.
+- **Nothing is written until Save.** Skip closes it without changes. Both mark
+  the session reviewed. The tray's "Tag recent game screenshots" reopens the
+  latest session.
+- **Keys:** arrows move between cards, `Space` selects, `Ctrl+A` selects all
+  or none, `Enter` in the field adds the tag, `Ctrl+Enter` saves, and `Esc`
+  skips.
+
 ## Motion
 
 The window appears at once, with no fade or slide, because it is answering a

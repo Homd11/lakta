@@ -33,6 +33,14 @@
 //   tagSuggestions(id) -> ["Ace", ...]   the tags used most with this
 //            screenshot's app (or overall, when it has no app), most used first
 //
+//   reviewSession(id | null) -> { session: { id, app, exe, startedAt, endedAt },
+//            shots: Hit[] (with tags, newest last), suggestions: ["Ace", ...] }
+//            | null   a game session's screenshots for the tag review window;
+//            null asks for the latest session that has screenshots
+//   finishReview(id | null, saved) -> marks the session reviewed (when id is
+//            given) and closes the review window. The tags themselves are
+//            saved with addTag/removeTag first.
+//
 //   copyImage(id), copyText(id), openFile(id), revealFile(id)
 //            -> resolve when done; reject with "missing" (the file was moved
 //               or deleted), "busy" (another app holds the clipboard) or
@@ -54,6 +62,8 @@ function tauriApi(tauri) {
     addTag: (ids, tag) => invoke("add_tag", { ids, tag }),
     removeTag: (ids, tag) => invoke("remove_tag", { ids, tag }),
     tagSuggestions: (id) => invoke("tag_suggestions", { id }),
+    reviewSession: (id) => invoke("review_session", { id }),
+    finishReview: (id, saved) => invoke("finish_review", { id, saved }),
     copyImage: (id) => invoke("copy_image", { id }),
     copyText: (id) => invoke("copy_text", { id }),
     openFile: (id) => invoke("open_file", { id }),

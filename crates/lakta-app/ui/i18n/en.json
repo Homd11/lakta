@@ -61,5 +61,25 @@
   "tags.label": "Tags",
   "tags.add": "Add a tag",
   "tags.remove": "Remove tag {tag}",
-  "tags.suggested": "Suggested tags"
+  "tags.suggested": "Suggested tags",
+  "review.windowTitle": "Tag game screenshots",
+  "review.title": "Tag your {app} screenshots",
+  "review.titleNoApp": "Tag your game screenshots",
+  "review.summary": {
+    "one": "1 screenshot, {when}",
+    "other": "{n} screenshots, from {when}"
+  },
+  "review.selected": "{selected} of {total} selected",
+  "review.selectAll": "Select all",
+  "review.selectNone": "Select none",
+  "review.tagSelected": "Tag the selected:",
+  "review.noneSelected": "Select screenshots to tag them.",
+  "review.noTags": "No tags",
+  "review.skip": "Skip",
+  "review.save": "Save",
+  "review.close": "Close",
+  "review.saveFailed": "Couldn't save the tags. Try again.",
+  "review.empty.title": "No game screenshots to tag",
+  "review.empty.body": "Screenshots you take while playing show up here after the game closes.",
+  "tray.review": "Tag recent game screenshots"
 }

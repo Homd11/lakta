@@ -1,6 +1,7 @@
 // The search window: type a word, see the screenshots that contain it.
 
 import { connect } from "./api.js";
+import { applyTheme, clamp, el, icon, lockBrowserFeatures } from "./dom.js";
 import { loadStrings, t, formatNumber, dayHeading, daysAgo, whenText, shortWhen } from "./i18n.js";
 
 const ROW_HEIGHT = 100;
@@ -47,25 +48,6 @@ let searchFailed = false;
 let announceTimer;
 let layoutWidth = 0;
 
-// ---- Small DOM helpers ----
-
-function el(tag, props = {}, children = []) {
-  const node = document.createElement(tag);
-  for (const [key, value] of Object.entries(props)) {
-    if (key === "class") node.className = value;
-    else if (key === "text") node.textContent = value;
-    else if (key.includes("-") || key === "role" || key === "dir") node.setAttribute(key, value);
-    else node[key] = value;
-  }
-  node.append(...children);
-  return node;
-}
-
-function icon(codepoint) {
-  return el("span", { class: "icon", "aria-hidden": "true", text: String.fromCodePoint(codepoint) });
-}
-
-const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 
 // ---- Layout ----
 
@@ -785,33 +767,6 @@ function onInput() {
   typingTimer = setTimeout(run, TYPING_PAUSE_MS);
 }
 
-function applyTheme(forced) {
-  const media = matchMedia("(prefers-color-scheme: dark)");
-  const apply = () => {
-    document.documentElement.dataset.theme = forced ?? (media.matches ? "dark" : "light");
-  };
-  media.addEventListener("change", apply);
-  apply();
-}
-
-/** This is an app window, not a web page: no browser menu, zoom, reload or find. */
-function lockBrowserFeatures() {
-  document.addEventListener("contextmenu", (event) => event.preventDefault());
-  document.addEventListener(
-    "wheel",
-    (event) => {
-      if (event.ctrlKey) event.preventDefault();
-    },
-    { passive: false },
-  );
-  const blocked = new Set(["+", "=", "-", "_", "0", "r", "p", "f", "g", "j", "h", "u", "s", "o", "n", "t", "w"]);
-  document.addEventListener("keydown", (event) => {
-    const key = event.key.toLowerCase();
-    if (event.key === "F5" || event.key === "F3" || event.key === "F7" || event.key === "F12") event.preventDefault();
-    else if ((event.ctrlKey || event.metaKey) && blocked.has(key)) event.preventDefault();
-    else if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) event.preventDefault();
-  });
-}
 
 async function main() {
   api = await connect();
