@@ -81,6 +81,11 @@ impl<R: TextRecognizer> Engine<R> {
     /// and the shell pop up over a game without taking the player out of it.
     pub(super) fn track_game(&self, event: &WindowEvent) {
         if is_ignored(event) {
+            // The desktop and taskbar mean the player left; the rest of the
+            // ignored windows (snipping tools, Game Bar, search) are overlays.
+            if event.exe.eq_ignore_ascii_case("explorer.exe") {
+                self.in_game.set(false);
+            }
             return;
         }
         let in_game = self.is_game(event);

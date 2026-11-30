@@ -13,7 +13,10 @@ use std::sync::mpsc::channel;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use lakta_core::engine::WindowEvent;
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+};
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
@@ -22,10 +25,14 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::Shell::{
+    QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND, GetClassNameW,
-    GetForegroundWindow, GetMessageW, GetWindowTextW, GetWindowThreadProcessId, MSG, OBJID_WINDOW,
-    PostThreadMessageW, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT,
+    GetForegroundWindow, GetMessageW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, MSG,
+    OBJID_WINDOW, PostThreadMessageW, SetTimer, TranslateMessage, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_QUIT, WM_TIMER,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
@@ -40,9 +47,15 @@ thread_local! {
     /// The window now in front: a title change only counts for this one.
     static FRONT: Cell<isize> = const { Cell::new(0) };
     /// The last (exe, title) reported, so repeats aren't sent again.
-    static LAST: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
+    static LAST: RefCell<Option<(String, String, bool)>> = const { RefCell::new(None) };
+    /// Whether the last report said fullscreen: the timer only looks again.
+    static LAST_FULLSCREEN: Cell<bool> = const { Cell::new(false) };
     static NAMES: RefCell<HashMap<PathBuf, String>> = RefCell::new(HashMap::new());
 }
+
+/// How often the window in front is looked at again for a change of its
+/// fullscreen state, in milliseconds.
+const RECHECK_MS: u32 = 2000;
 
 /// A running tracker. Dropping it removes the hooks and stops its thread.
 pub struct ForegroundTracker {
@@ -79,10 +92,17 @@ pub fn start(sink: impl Fn(WindowEvent) + Send + 'static) -> Result<ForegroundTr
                 report(front);
             }
             let _ = ready_tx.send(Some(unsafe { GetCurrentThreadId() }));
+            // A thread timer (no window): its WM_TIMER lands in the loop below.
+            // SAFETY: plain call; the timer dies with the thread.
+            unsafe { SetTimer(None, 0, RECHECK_MS, None) };
             let mut message = MSG::default();
             // SAFETY: `message` is valid for the calls; GetMessageW returns
             // 0 on WM_QUIT and -1 on error, and both end the loop.
             while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
+                if message.message == WM_TIMER {
+                    recheck();
+                    continue;
+                }
                 unsafe {
                     let _ = TranslateMessage(&message);
                     DispatchMessageW(&message);
@@ -146,11 +166,12 @@ fn report(window: HWND) {
     };
     let same = LAST.with(|last| {
         let mut last = last.borrow_mut();
-        let key = (event.exe.clone(), event.title.clone());
+        let key = (event.exe.clone(), event.title.clone(), event.fullscreen);
         let same = last.as_ref() == Some(&key);
         *last = Some(key);
         same
     });
+    LAST_FULLSCREEN.set(event.fullscreen);
     if !same {
         SINK.with(|sink| {
             if let Some(sink) = sink.borrow().as_ref() {
@@ -192,14 +213,54 @@ fn describe(window: HWND) -> Option<WindowEvent> {
         app,
         title,
         class,
+        pid: process_id(window),
+        fullscreen: is_fullscreen(window),
     })
+}
+
+fn process_id(window: HWND) -> u32 {
+    let mut process = 0u32;
+    // SAFETY: `process` is valid and writable for the call.
+    unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+    process
+}
+
+/// Whether `window` covers its whole monitor (the full monitor, not the work
+/// area), or Windows says a fullscreen game or a "busy" app is running.
+fn is_fullscreen(window: HWND) -> bool {
+    let mut rect = RECT::default();
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the out parameters are valid for the calls.
+    let covers = unsafe {
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        GetWindowRect(window, &mut rect).is_ok() && GetMonitorInfoW(monitor, &mut info).as_bool()
+    } && rect.left <= info.rcMonitor.left
+        && rect.top <= info.rcMonitor.top
+        && rect.right >= info.rcMonitor.right
+        && rect.bottom >= info.rcMonitor.bottom;
+    // SAFETY: a plain query of the shell's state.
+    let notified = unsafe { SHQueryUserNotificationState() }
+        .is_ok_and(|state| state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_BUSY);
+    covers || notified
+}
+
+/// Fullscreen often starts a moment after a game comes to the front, so the
+/// window in front is looked at again now and then; a change is reported.
+fn recheck() {
+    // SAFETY: a plain query of the desktop.
+    let front = unsafe { GetForegroundWindow() };
+    if !front.is_invalid() && is_fullscreen(front) != LAST_FULLSCREEN.get() {
+        FRONT.set(front.0 as isize);
+        report(front);
+    }
 }
 
 /// The full path of the exe behind `window`: a limited query and nothing more.
 fn exe_path(window: HWND) -> Option<PathBuf> {
-    let mut process = 0u32;
-    // SAFETY: `process` is valid and writable for the call.
-    unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+    let process = process_id(window);
     if process == 0 {
         return None;
     }

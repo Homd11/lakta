@@ -3360,6 +3360,19 @@ mod tests {
         assert!(live.engine.status().in_game);
     }
 
+    #[test]
+    fn clicking_the_desktop_leaves_the_game() {
+        // The desktop covers the whole monitor too, and is explorer.exe.
+        let live = live_blank();
+        live.engine
+            .window_changed(game_win(BASE - 5000, "arena.exe", 42, true));
+        let mut desktop = game_win(BASE - 4000, "explorer.exe", 8, true);
+        desktop.class = "Progman".to_owned();
+        live.engine.window_changed(desktop);
+
+        assert!(!live.engine.status().in_game);
+    }
+
     /// Version 6: the app clue columns, before game sessions.
     const SCHEMA_V6: &str = "
         CREATE TABLE screenshot (

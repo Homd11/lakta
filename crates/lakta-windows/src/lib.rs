@@ -11,6 +11,7 @@ pub mod folders;
 pub mod foreground;
 pub mod hotkey;
 pub mod ocr;
+pub mod processes;
 pub mod shell;
 pub mod system;
 pub mod thumbnail;
