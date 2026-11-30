@@ -2,6 +2,9 @@
 //! or from the tray. It is a normal window (taskbar, no hide on blur) that
 //! the page itself closes through `finish_review`.
 
+use std::sync::Mutex;
+use std::time::Duration;
+
 use lakta_core::engine::Outcome;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
@@ -29,26 +32,42 @@ pub fn page(session: Option<i64>) -> String {
     }
 }
 
-/// Whether the window may take focus. A game still in front keeps it: the
-/// review then appears behind it, in the taskbar.
-pub fn takes_focus(game_in_front: bool) -> bool {
-    !game_in_front
-}
+/// The latest ended session waiting for the player to leave their games.
+static WAITING: Mutex<Option<i64>> = Mutex::new(None);
 
-/// Opens (or navigates) the review from any thread. Window creation must
+/// Opens the review for the latest session at once (`from_user`, the tray),
+/// or, after a game ends, once no game is in front: a game keeps the screen,
+/// and a review opened behind it would end up buried under other windows
+/// (seen live). The latest session wins while waiting. Window creation must
 /// not run on the main thread's event handlers, so this hops to its own.
 pub fn open_soon(app: &AppHandle, session: Option<i64>, from_user: bool) {
     let app = app.clone();
-    std::thread::spawn(move || open(&app, session, from_user));
+    if from_user {
+        std::thread::spawn(move || open(&app, session));
+        return;
+    }
+    let Some(id) = session else { return };
+    let already_waiting = lock(&WAITING).replace(id).is_some();
+    if already_waiting {
+        return;
+    }
+    std::thread::spawn(move || {
+        while game_in_front(&app) {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        let latest = lock(&WAITING).take();
+        if let Some(id) = latest {
+            open(&app, Some(id));
+        }
+    });
 }
 
-fn open(app: &AppHandle, session: Option<i64>, from_user: bool) {
-    // From the tray the user asked, so focus is theirs to give. After a game
-    // ends, another game may be in front.
-    let game_in_front = app
-        .try_state::<AppState>()
-        .is_some_and(|state| lock(&state.status).state == "game");
-    let focus = from_user || takes_focus(game_in_front);
+fn game_in_front(app: &AppHandle) -> bool {
+    app.try_state::<AppState>()
+        .is_some_and(|state| lock(&state.status).state == "game")
+}
+
+fn open(app: &AppHandle, session: Option<i64>) {
     let url = page(session);
 
     if let Some(existing) = app.get_webview_window(LABEL) {
@@ -58,24 +77,24 @@ fn open(app: &AppHandle, session: Option<i64>, from_user: bool) {
                 let (path, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
                 current.set_path(path);
                 current.set_query((!query.is_empty()).then_some(query));
-                let _ = existing.navigate(current);
+                eprintln!("review: moving to session {session:?}");
+                if let Err(error) = existing.navigate(current) {
+                    eprintln!("review: {error}");
+                }
             }
             Err(error) => eprintln!("review: {error}"),
         }
         let _ = existing.unminimize();
         let _ = existing.show();
-        if focus {
-            let _ = existing.set_focus();
-        }
+        let _ = existing.set_focus();
         return;
     }
-    match create(app, &url, focus) {
-        Ok(_) => {}
-        Err(error) => eprintln!("review: {error}"),
+    if let Err(error) = create(app, &url) {
+        eprintln!("review: {error}");
     }
 }
 
-fn create(app: &AppHandle, url: &str, focus: bool) -> tauri::Result<WebviewWindow> {
+fn create(app: &AppHandle, url: &str) -> tauri::Result<WebviewWindow> {
     let data_dir = app
         .try_state::<AppState>()
         .map(|state| state.data_dir.join("WebView2"));
@@ -92,7 +111,7 @@ fn create(app: &AppHandle, url: &str, focus: bool) -> tauri::Result<WebviewWindo
         .shadow(true)
         .skip_taskbar(false)
         .visible(true)
-        .focused(focus)
+        .focused(true)
         .zoom_hotkeys_enabled(false)
         .devtools(cfg!(debug_assertions));
     if let Some(dir) = data_dir {
@@ -101,6 +120,9 @@ fn create(app: &AppHandle, url: &str, focus: bool) -> tauri::Result<WebviewWindo
     let window = builder.build()?;
     // Unlike the search window, nothing hides this one on losing focus.
     window::style(&window);
+    // A new window from a background app is shown behind the one in front;
+    // set_focus brings it forward (no game is in front by now).
+    let _ = window.set_focus();
     Ok(window)
 }
 
@@ -145,11 +167,5 @@ mod tests {
     fn the_page_names_the_session() {
         assert_eq!(page(Some(12)), "review.html?session=12");
         assert_eq!(page(None), "review.html");
-    }
-
-    #[test]
-    fn a_game_in_front_keeps_focus() {
-        assert!(!takes_focus(true));
-        assert!(takes_focus(false));
     }
 }
