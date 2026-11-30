@@ -10,14 +10,14 @@
 
 **Blocked by:** 05
 
-**Status:** ready-for-agent
+**Status:** done (2026-11-30)
 
-- [ ] Engine tests with fake foreground events cover the following.
-- [ ] A Snipping Tool overlay that appears just before the file is ignored.
-- [ ] An Incognito, InPrivate or `التصفح المتخفي` title is dropped and the app name kept.
-- [ ] Search finds a screenshot by its app name and by its window title.
-- [ ] Screenshots found during reconciliation have no clue.
-- [ ] Manual check: a Win+Shift+S snip over a browser tab is found by searching that tab's title.
+- [x] Engine tests with fake foreground events cover the following. There are 21, including the Alt+Tab case, a tab switch, moves, an unknown app and the schema migration.
+- [x] A Snipping Tool overlay that appears just before the file is ignored. The overlay also marks when a snip began, so a fast Alt+Tab before Snipping Tool saves the file (about 140 ms after the snip) still records the snipped app.
+- [x] An Incognito, InPrivate or `التصفح المتخفي` title is dropped and the app name kept. Checked live with an Edge InPrivate window.
+- [x] Search finds a screenshot by its app name and by its window title.
+- [x] Screenshots found during reconciliation have no clue.
+- [x] Manual check: a Win+Shift+S snip over a browser tab is found by searching that tab's title. Done with real snips over Edge pages with made-up titles; the snips were deleted afterwards.
 
 ## Notes from the ticket 04–05 reviews
 
