@@ -165,6 +165,8 @@ pub struct Engine<R> {
     windows: RefCell<clue::History>,
     /// A game is in front: OCR waits (see `game`).
     in_game: std::cell::Cell<bool>,
+    /// The process of the game in front, so its exit ends the pause.
+    game_pid: std::cell::Cell<Option<u32>>,
     /// The user's per-app game choices, exe names in lower case.
     game_overrides: RefCell<std::collections::HashMap<String, bool>>,
 }
@@ -297,6 +299,7 @@ impl<R: TextRecognizer> Engine<R> {
             backlog_total: std::cell::Cell::default(),
             windows: RefCell::default(),
             in_game: std::cell::Cell::default(),
+            game_pid: std::cell::Cell::default(),
             game_overrides: RefCell::default(),
         })
     }
@@ -3216,6 +3219,33 @@ mod tests {
     }
 
     #[test]
+    fn the_game_exiting_ends_the_pause_even_with_an_ignored_window_in_front() {
+        // Seen live: the game closed, Lakta's own review window came to the
+        // front (ignored, like the snipping tools), and "in game" stuck.
+        let live = live_blank();
+        live.engine
+            .window_changed(game_win(BASE - 5000, "arena.exe", 42, true));
+        live.engine
+            .window_changed(game_win(BASE - 4000, "lakta-app.exe", 7, false));
+        assert!(live.engine.status().in_game, "an overlay keeps the game");
+
+        live.engine.processes_alive(&[]).unwrap();
+
+        assert!(!live.engine.status().in_game);
+    }
+
+    #[test]
+    fn a_game_still_running_keeps_the_pause() {
+        let live = live_blank();
+        live.engine
+            .window_changed(game_win(BASE - 5000, "arena.exe", 42, true));
+
+        live.engine.processes_alive(&[42]).unwrap();
+
+        assert!(live.engine.status().in_game);
+    }
+
+    #[test]
     fn no_ocr_runs_while_in_game_and_it_resumes_after() {
         let live = live_reading_snip();
         live.engine
@@ -3319,6 +3349,19 @@ mod tests {
             "Microsoft.Media.Player.exe",
             "POWERPNT.EXE",
         ] {
+            let live = live_blank();
+            live.engine
+                .window_changed(game_win(BASE - 5000, exe, 42, true));
+
+            assert!(!live.engine.status().in_game, "{exe}");
+            assert!(live.engine.open_session_pids().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_fullscreen_chat_or_call_app_is_not_a_game() {
+        // Fullscreen there means watching a stream or a shared screen.
+        for exe in ["Discord.exe", "Zoom.exe", "ms-teams.exe"] {
             let live = live_blank();
             live.engine
                 .window_changed(game_win(BASE - 5000, exe, 42, true));

@@ -2,7 +2,7 @@
 
 **What to build:** Detecting when the user is in a game, and grouping game screenshots into sessions:
 
-- **"In game"** means the foreground app covers its whole monitor or the notification state reports D3D fullscreen or busy, and it isn't a known browser or media player. A per-app user override takes precedence.
+- **"In game"** means the foreground app covers its whole monitor or the notification state reports exclusive D3D fullscreen (not "busy": that holds while any fullscreen window is open, even one behind, so it made every window look like a game), and it isn't a known browser, media player, or chat or call app (Discord, Zoom, Teams). The pause also ends when the game's process exits, even if the window that comes to the front is an ignored one (Lakta's own, a snipping tool). A per-app user override takes precedence.
 - **While in game,** indexing pauses. New screenshots still get their record, app clue and thumbnail right away; their OCR waits until the game ends.
 - **Game sessions** start when the game is first in front and end when its process exits. Screenshots taken during a session are linked to it.
 

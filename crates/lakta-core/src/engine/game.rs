@@ -12,7 +12,7 @@ use super::{Engine, Result, TextRecognizer, name_and_folder, normalize, write_se
 
 /// Fullscreen apps that are not games. Add a row to cover another one. Exe
 /// names are compared without regard to case.
-const NOT_GAMES: [&str; 18] = [
+const NOT_GAMES: [&str; 21] = [
     // Browsers.
     "chrome.exe",
     "msedge.exe",
@@ -33,6 +33,10 @@ const NOT_GAMES: [&str; 18] = [
     "Photos.exe",
     "Microsoft.Photos.exe",
     "POWERPNT.EXE",
+    // Chat and calls: fullscreen means a stream or a shared screen.
+    "Discord.exe",
+    "Zoom.exe",
+    "ms-teams.exe",
 ];
 
 /// Version 6 to 7, in place: game sessions.
@@ -85,11 +89,13 @@ impl<R: TextRecognizer> Engine<R> {
             // ignored windows (snipping tools, Game Bar, search) are overlays.
             if event.exe.eq_ignore_ascii_case("explorer.exe") {
                 self.in_game.set(false);
+                self.game_pid.set(None);
             }
             return;
         }
         let in_game = self.is_game(event);
         self.in_game.set(in_game);
+        self.game_pid.set(in_game.then_some(event.pid));
         if in_game {
             // A failed write only costs the session: the pause still holds.
             let _ = self.ensure_session(event);
@@ -130,6 +136,13 @@ impl<R: TextRecognizer> Engine<R> {
     /// session whose pid is not in `alive` ends now. A session with
     /// screenshots is reported, for the review that follows a game.
     pub fn processes_alive(&self, alive: &[u32]) -> Result<Vec<Outcome>> {
+        // The game in front has exited: whatever came to the front next may
+        // be an ignored window (Lakta's own, a snipping tool) that would
+        // otherwise leave the pause on.
+        if self.game_pid.get().is_some_and(|pid| !alive.contains(&pid)) {
+            self.in_game.set(false);
+            self.game_pid.set(None);
+        }
         let mut outcomes = Vec::new();
         let now = self.clock.now();
         let open: Vec<(i64, u32)> = {
