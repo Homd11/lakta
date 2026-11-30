@@ -161,13 +161,18 @@ fn report(window: HWND) {
 }
 
 fn describe(window: HWND) -> Option<WindowEvent> {
-    let exe = exe_path(window)?;
-    let app = NAMES.with(|names| {
-        names
-            .borrow_mut()
-            .entry(exe.clone())
-            .or_insert_with(|| friendly_name(&exe))
-            .clone()
+    // A few protected processes refuse even the limited query. The window is
+    // still the one in front, so it's reported without an app: otherwise a
+    // screenshot of it would get the app that was in front before.
+    let exe = exe_path(window);
+    let app = exe.as_ref().map_or_else(String::new, |exe| {
+        NAMES.with(|names| {
+            names
+                .borrow_mut()
+                .entry(exe.clone())
+                .or_insert_with(|| friendly_name(exe))
+                .clone()
+        })
     });
     let mut buffer = [0u16; 512];
     // SAFETY: the buffers are valid and writable for the calls.
@@ -179,7 +184,11 @@ fn describe(window: HWND) -> Option<WindowEvent> {
         at: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_millis() as i64),
-        exe: exe.file_name()?.to_string_lossy().into_owned(),
+        exe: exe
+            .as_deref()
+            .and_then(Path::file_name)
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         app,
         title,
         class,

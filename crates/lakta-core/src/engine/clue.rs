@@ -80,6 +80,25 @@ const PRIVATE_MARKERS: [&str; 8] = [
     "نافذة خاصة",
 ];
 
+/// The snipping tools. When one comes to the front a snip is starting
+/// (Win+Shift+S shows its overlay first), so the screenshot is of the window
+/// that was in front just before.
+const SNIP_TOOLS: [&str; 3] = [
+    "SnippingTool.exe",
+    "ScreenClippingHost.exe",
+    "ScreenSketch.exe",
+];
+
+/// How long a snip may take, from the overlay coming up to the file being
+/// saved: time to draw the rectangle, or a delayed snip.
+const SNIP_MS: i64 = 60_000;
+
+fn is_snip_tool(event: &WindowEvent) -> bool {
+    SNIP_TOOLS
+        .iter()
+        .any(|exe| exe.eq_ignore_ascii_case(&event.exe))
+}
+
 fn is_ignored(event: &WindowEvent) -> bool {
     if IGNORED_EXES
         .iter()
@@ -104,12 +123,24 @@ fn is_private(title: &str) -> bool {
 #[derive(Default)]
 pub(super) struct History {
     events: VecDeque<WindowEvent>,
+    /// When a snipping tool came to the front, oldest first.
+    snips: VecDeque<i64>,
 }
 
 impl History {
-    /// Records `event`; windows on the ignore list are not worth keeping,
-    /// because no clue is ever taken from them.
+    /// Records `event`. Windows on the ignore list are not kept, because no
+    /// clue is ever taken from them; a snipping tool only leaves the time.
     pub fn push(&mut self, event: WindowEvent) {
+        if is_snip_tool(&event) {
+            self.snips.push_back(event.at);
+            while self
+                .snips
+                .front()
+                .is_some_and(|&snip| snip < event.at - SNIP_MS)
+            {
+                self.snips.pop_front();
+            }
+        }
         if is_ignored(&event) {
             return;
         }
@@ -124,9 +155,18 @@ impl History {
         }
     }
 
-    /// The clue for the moment `at`: the last window that came to the front
-    /// at or before it, with its title as it was then.
+    /// The clue for a screenshot saved at `at`: the last window that came to
+    /// the front at or before it, with its title as it was then. If a snip
+    /// started shortly before, it's the window in front when the snip began
+    /// instead: Snipping Tool saves the file a little after the snip, and a
+    /// quick Alt+Tab in between would otherwise win.
     pub fn clue_at(&self, at: i64) -> Option<Clue> {
+        let snip = self
+            .snips
+            .iter()
+            .rev()
+            .find(|&&snip| snip <= at && at - snip <= SNIP_MS);
+        let at = snip.map_or(at, |&snip| snip - 1);
         let event = self.events.iter().rev().find(|event| event.at <= at)?;
         let title = (!event.title.trim().is_empty() && !is_private(&event.title))
             .then(|| event.title.clone());

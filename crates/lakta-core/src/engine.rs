@@ -359,8 +359,9 @@ impl<R: TextRecognizer> Engine<R> {
                     size as i64,
                     modified,
                     content_hash,
-                    clue.map(|clue| &clue.app),
-                    clue.map(|clue| &clue.exe),
+                    // An unknown app (a protected process) is stored as none.
+                    clue.map(|clue| &clue.app).filter(|app| !app.is_empty()),
+                    clue.map(|clue| &clue.exe).filter(|exe| !exe.is_empty()),
                     clue.and_then(|clue| clue.title.as_ref()),
                 ],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
@@ -2749,6 +2750,69 @@ mod tests {
 
     fn live_blank() -> Live {
         Live::new(FakeOcr::new(&["en-US"]))
+    }
+
+    #[test]
+    fn switching_away_while_the_snip_is_saved_keeps_the_snipped_window() {
+        // Win+Shift+S brings its overlay up first. Snipping Tool saves the
+        // file about 140 ms after the snip, and a fast Alt+Tab can come
+        // before that (seen live).
+        let live = live_blank();
+        let edge = |at| win(at, "msedge.exe", "Microsoft Edge", "Ocelot clue page");
+        live.engine.window_changed(edge(BASE - 5000));
+        live.engine
+            .window_changed(win(BASE - 3000, "ScreenClippingHost.exe", "", "Snip"));
+        live.engine.window_changed(edge(BASE - 200));
+        live.engine
+            .window_changed(win(BASE - 100, "explorer.exe", "File Explorer", "Pangolin"));
+
+        snip_at(&live, SNIP, BASE);
+
+        assert_eq!(
+            only_hit(&live, "ocelot").app.as_deref(),
+            Some("Microsoft Edge")
+        );
+        assert!(live.engine.search("pangolin").unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_old_snip_overlay_does_not_decide_a_later_screenshot() {
+        // A snip cancelled two minutes ago says nothing about a Game Bar
+        // capture now.
+        let live = live_blank();
+        live.engine.window_changed(win(
+            BASE - 200_000,
+            "msedge.exe",
+            "Microsoft Edge",
+            "Old page",
+        ));
+        live.engine
+            .window_changed(win(BASE - 120_000, "ScreenClippingHost.exe", "", "Snip"));
+        live.engine
+            .window_changed(win(BASE - 1000, "game.exe", "Arena", "Arena"));
+
+        snip_at(&live, SNIP, BASE);
+
+        assert_eq!(only_hit(&live, "arena").app.as_deref(), Some("Arena"));
+    }
+
+    #[test]
+    fn a_window_whose_app_is_unknown_still_replaces_the_previous_app() {
+        // Windows refuses even the limited exe query for a few protected
+        // processes. The window is still the one in front, so a screenshot
+        // of it must not get the app that was in front before.
+        let live = live_blank();
+        live.engine
+            .window_changed(win(BASE - 5000, "chrome.exe", "Google Chrome", "Mail"));
+        live.engine
+            .window_changed(win(BASE - 1000, "", "", "Protected settings"));
+
+        snip_at(&live, SNIP, BASE);
+
+        let hit = only_hit(&live, "protected");
+        assert_eq!(hit.app, None);
+        assert_eq!(hit.title.as_deref(), Some("Protected settings"));
+        assert!(live.engine.search("chrome").unwrap().is_empty());
     }
 
     #[test]
