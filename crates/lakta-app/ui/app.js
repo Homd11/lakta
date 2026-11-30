@@ -43,6 +43,7 @@ let tiles = [];
 let searchSeq = 0;
 let renderSeq = 0;
 let typingTimer;
+let searchFailed = false;
 let announceTimer;
 let layoutWidth = 0;
 
@@ -324,6 +325,10 @@ function moveRows(direction) {
 }
 
 function onKeyDown(event) {
+  // A click on a button or on the preview's text moves focus off the box;
+  // typing brings it back, so the character lands in the query.
+  const typing = event.key.length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey;
+  if (typing && document.activeElement !== ui.query) ui.query.focus();
   if (event.key === "Escape") {
     event.preventDefault();
     api.hide();
@@ -439,7 +444,10 @@ function renderStatus() {
   ui.status.append(el("span", { text: t(state === "paused" ? "status.paused" : "status.reading", values) }));
   if (state === "paused") {
     const resume = el("button", { class: "text-button", type: "button", text: t("status.resume") });
-    resume.addEventListener("click", () => api.resume());
+    resume.addEventListener("click", () => {
+      api.resume();
+      ui.query.focus();
+    });
     ui.status.append(resume);
   }
   ui.progress.firstElementChild.style.width = `${total ? (done / total) * 100 : 0}%`;
@@ -464,7 +472,10 @@ function renderEmpty() {
   ui.empty.hidden = !empty;
   if (!empty) return;
   const parts = [];
-  if (mode === "search") {
+  if (searchFailed) {
+    parts.push(el("p", { class: "empty-title", text: t("empty.failed.title") }));
+    parts.push(el("p", { class: "empty-body", text: t("empty.failed.body") }));
+  } else if (mode === "search") {
     parts.push(el("p", { class: "empty-title", dir: "auto", text: t("empty.noMatch.title", { query: shownQuery }) }));
     parts.push(el("p", { class: "empty-body", text: t("empty.noMatch.body") }));
     if (status.state !== "idle") parts.push(el("p", { class: "empty-body", text: t("empty.noMatch.reading") }));
@@ -498,6 +509,7 @@ function notice(id) {
     button.addEventListener("click", () => {
       spec.run();
       if (spec.dismiss) node.remove();
+      ui.query.focus();
     });
     node.append(button);
   }
@@ -534,11 +546,30 @@ function renderKeys() {
 
 // ---- Searching ----
 
+async function fetchHits(text) {
+  const ask = () => (text ? api.search(text) : api.recent());
+  try {
+    return await ask();
+  } catch {
+    // Usually the index was busy for a moment; one retry is enough.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    return ask();
+  }
+}
+
 async function run() {
   const seq = ++searchSeq;
   const text = ui.query.value.trim();
-  const result = text ? await api.search(text) : await api.recent();
+  let result;
+  let failed = false;
+  try {
+    result = await fetchHits(text);
+  } catch {
+    result = [];
+    failed = true;
+  }
   if (seq !== searchSeq) return; // a newer search already started
+  searchFailed = failed;
   hits = result;
   mode = text ? "search" : "recent";
   shownQuery = text;
@@ -612,7 +643,7 @@ async function main() {
   });
 
   ui.query.addEventListener("input", onInput);
-  ui.query.addEventListener("keydown", onKeyDown);
+  document.addEventListener("keydown", onKeyDown);
   new ResizeObserver(() => {
     if (ui.results.clientWidth !== layoutWidth) {
       renderResults();

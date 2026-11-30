@@ -120,13 +120,18 @@ fn setup(app: &mut tauri::App) -> Result<(), String> {
     });
 
     let wanted = lock(&handle.state::<AppState>().settings).hotkey();
-    if !shortcut::register(&handle, wanted) {
+    let registered = shortcut::register(&handle, wanted);
+    tray::build(&handle, &handle.state::<AppState>()).map_err(|error| error.to_string())?;
+    if !registered {
         eprintln!(
             "The shortcut {} is taken by another app.",
             hotkey::Hotkey::label(&wanted)
         );
+        // Pressing a shortcut that does nothing tells the user nothing, so
+        // open the window once: its notice says what happened and points to
+        // the tray menu, where another shortcut can be picked.
+        window::show_soon(&handle);
     }
-    tray::build(&handle, &handle.state::<AppState>()).map_err(|error| error.to_string())?;
 
     let pruner = handle.clone();
     std::thread::spawn(move || protocol::prune_orphans(&pruner));

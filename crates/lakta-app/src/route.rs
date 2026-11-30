@@ -29,10 +29,23 @@ pub fn parse(path: &str) -> Option<Route> {
     }
 }
 
-/// Whether a thumbnail has to be (re)made: it is missing, or older than the
-/// screenshot it shows. Both times are Unix milliseconds.
-pub fn thumbnail_is_stale(thumbnail_modified: Option<i64>, screenshot_modified: i64) -> bool {
-    thumbnail_modified.is_none_or(|made| made < screenshot_modified)
+/// The cached thumbnail's file name for screenshot `id` as it was when read
+/// (`modified`, Unix milliseconds). Naming it by both means a changed file,
+/// or a new file that got a deleted screenshot's id, never shows an old
+/// picture: it simply has no thumbnail yet.
+pub fn thumbnail_name(id: i64, modified: i64) -> String {
+    format!("{id}-{modified}.jpg")
+}
+
+/// The screenshot id and file version a thumbnail was made for, read back
+/// from its name, or `None` for a file that isn't one of ours.
+pub fn thumbnail_owner(file_name: &str) -> Option<(i64, i64)> {
+    let (id, modified) = file_name.strip_suffix(".jpg")?.split_once('-')?;
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    if !digits(id) || !digits(modified) {
+        return None;
+    }
+    Some((id.parse().ok()?, modified.parse().ok()?))
 }
 
 /// The `Content-Type` for an image file, from its extension.
@@ -99,11 +112,36 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_or_older_thumbnail_is_made_again() {
-        assert!(thumbnail_is_stale(None, 1000));
-        assert!(thumbnail_is_stale(Some(999), 1000));
-        assert!(!thumbnail_is_stale(Some(1000), 1000));
-        assert!(!thumbnail_is_stale(Some(5000), 1000));
+    fn a_thumbnail_is_named_by_its_screenshot_and_that_file_version() {
+        assert_eq!(
+            thumbnail_name(42, 1_700_000_000_123),
+            "42-1700000000123.jpg"
+        );
+    }
+
+    #[test]
+    fn a_reused_id_never_finds_the_old_screenshots_thumbnail() {
+        // SQLite hands a deleted row's id to the next new row; the new file
+        // has another modified time, so it gets another thumbnail.
+        assert_ne!(thumbnail_name(7, 1000), thumbnail_name(7, 2000));
+    }
+
+    #[test]
+    fn thumbnail_names_are_read_back_for_pruning() {
+        assert_eq!(
+            thumbnail_owner("42-1700000000123.jpg"),
+            Some((42, 1_700_000_000_123))
+        );
+        for name in [
+            "42.jpg",
+            "42-abc.jpg",
+            "x-1.jpg",
+            "42-1.png",
+            "42-1-2.jpg",
+            "",
+        ] {
+            assert_eq!(thumbnail_owner(name), None, "{name:?}");
+        }
     }
 
     #[test]

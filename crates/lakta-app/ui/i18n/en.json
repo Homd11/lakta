@@ -48,5 +48,7 @@
   "tray.quit": "Quit",
   "keys.copyText": "Copy text",
   "keys.soon": "Coming in the next update",
-  "preview.noText": "No text was found in this screenshot."
+  "preview.noText": "No text was found in this screenshot.",
+  "empty.failed.title": "Lakta couldn't search just now",
+  "empty.failed.body": "Type again to try once more."
 }

@@ -264,11 +264,18 @@ fn marks_of_screenshot(db: &Connection, query: &Query, id: i64) -> Result<Vec<[f
     if query.long_terms.is_empty() && query.short_terms.is_empty() {
         return Ok(Vec::new());
     }
-    let (words, width, height): (String, f32, f32) = db.query_row(
-        "SELECT words, width, height FROM screenshot WHERE id = ?1",
-        [id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )?;
+    // The indexer may remove the row between the search and this lookup (a
+    // screenshot deleted while the user types): no marks, not a failed search.
+    let row: Option<(String, f32, f32)> = db
+        .query_row(
+            "SELECT words, width, height FROM screenshot WHERE id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((words, width, height)) = row else {
+        return Ok(Vec::new());
+    };
     if width <= 0.0 || height <= 0.0 {
         return Ok(Vec::new());
     }
