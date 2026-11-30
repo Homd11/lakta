@@ -8,6 +8,7 @@ pub mod clipboard;
 mod com;
 pub mod files;
 pub mod folders;
+pub mod foreground;
 pub mod hotkey;
 pub mod ocr;
 pub mod shell;
@@ -33,6 +34,8 @@ pub enum Error {
     Missing(std::path::PathBuf),
     #[error("another app is using the clipboard")]
     ClipboardBusy,
+    #[error("could not watch which window is in front")]
+    Foreground,
     #[error("shell error: {0}")]
     Shell(String),
 }
