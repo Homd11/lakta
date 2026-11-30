@@ -488,7 +488,15 @@ mark {
   container-type: inline-size;
 }
 
-.count { white-space: nowrap; }
+.count {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A failed action says why, where the count was. */
+.count.message { color: var(--graphite); }
 
 .keys {
   display: flex;
@@ -522,6 +530,10 @@ kbd {
 }
 
 /* Narrow windows keep the most used keys. */
+@container (width < 760px) {
+  .keys li[data-key="reveal"] { display: none; }
+}
+
 @container (width < 620px) {
   .keys li[data-key="open"] { display: none; }
 }

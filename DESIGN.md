@@ -142,10 +142,12 @@ Sentence case everywhere. No capitals for labels, no tracking, no eyebrows.
     match, with every match marked, and uses `dir="auto"`. With no text:
     "No text was found in this screenshot."
   - Below 760px window width the pane folds away.
-- **Footer**: the result count at the start, then the four main keys: `Enter`
-  Copy image, `Ctrl+Shift+C` Copy text, `Ctrl+Enter` Open, `Esc` Close. A key
-  that isn't wired yet (ticket 09) shows at half opacity with the tooltip
-  "Coming in the next update". Narrow windows drop Open, then Copy text.
+- **Footer**: the result count at the start, then the keys: `Enter` Copy
+  image, `Ctrl+Shift+C` Copy text, `Ctrl+Enter` Open, `Alt+Enter` Show in
+  folder, `Esc` Close. A key that isn't wired yet shows at half opacity with
+  the tooltip "Coming in the next update". Narrow windows drop Show in folder,
+  then Open, then Copy text. When an action fails, the count's place shows
+  why for 4 seconds (see Keyboard and focus).
 - **Empty box**: the most recent screenshots, grouped under day headings
   (Today, Yesterday, then dates). Day headings appear only here. Search results
   are ordered by match quality, so grouping them by day would hide the best
@@ -230,6 +232,23 @@ follow the Windows Start menu:
 The selected tile scrolls into view. `Esc` hides the window, and opening it
 again selects the last query, so typing replaces it. The result count is
 announced politely once typing settles.
+
+Actions work on the selected result, from anywhere in the window:
+
+| Keys           | Action                                            | Then          |
+|----------------|---------------------------------------------------|---------------|
+| `Enter`        | Copy the image (as a bitmap and as PNG)            | Hide          |
+| `Ctrl+Shift+C` | Copy the screenshot's whole OCR text               | Hide          |
+| `Ctrl+Enter`   | Open the image in the default viewer               | Hide          |
+| `Alt+Enter`    | Open Explorer with the file selected               | Hide          |
+| Double-click   | Same as `Ctrl+Enter`                               | Hide          |
+
+Every action leaves the window, because the next step happens elsewhere
+(pasting, viewing). The window hides only once the action succeeded. If it
+fails (the file was moved or deleted, or the clipboard is busy), the window
+stays, and the footer's count is replaced for 4 seconds by one short line
+saying what went wrong, in `--graphite`: "Couldn't copy: the file was moved
+or deleted." Nothing happens when there is no selected result.
 
 ## Motion
 

@@ -23,6 +23,11 @@
 //                                fractions (0..1) of the image width and height;
 //                                null when not sent yet (fetch with marks())
 //
+//   copyImage(id), copyText(id), openFile(id), revealFile(id)
+//            -> resolve when done; reject with "missing" (the file was moved
+//               or deleted), "busy" (another app holds the clipboard) or
+//               another message. They act on indexed screenshots only.
+//
 //   Events: "status" (payload: status()), "shown" (the window was shown again).
 
 function tauriApi(tauri) {
@@ -36,6 +41,10 @@ function tauriApi(tauri) {
     search: (query) => invoke("search", { query }),
     marks: (query, ids) => invoke("marks", { query, ids }),
     text: (id, query) => invoke("text", { id, query }),
+    copyImage: (id) => invoke("copy_image", { id }),
+    copyText: (id) => invoke("copy_text", { id }),
+    openFile: (id) => invoke("open_file", { id }),
+    revealFile: (id) => invoke("reveal_file", { id }),
     resume: () => invoke("resume_indexing"),
     dismissNotice: (id) => invoke("dismiss_notice", { id }),
     openLanguageSettings: () => invoke("open_language_settings"),

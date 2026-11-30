@@ -3,6 +3,7 @@
 //
 // URL options: ?lang=ar  ?theme=dark  ?q=invoice  ?status=idle|reading|paused
 //              ?win10=1  ?noocr=1  ?error=1  ?empty=1  ?first=1
+//              ?fail=missing|busy (result actions fail that way)
 
 const SANS = "Segoe UI";
 const MONO = "Cascadia Mono, Consolas";
@@ -662,6 +663,9 @@ export async function createMock(params) {
     total: 5885,
     error: params.has("error") ? "disk full" : null,
   };
+  const fail = () => {
+    if (params.has("fail")) throw params.get("fail");
+  };
   const listeners = [];
   const publish = () => listeners.forEach((listener) => listener({ ...status }));
   setInterval(() => {
@@ -682,7 +686,7 @@ export async function createMock(params) {
       language: lang === "ar" ? "ar-EG" : lang,
       theme: params.get("theme") ?? undefined,
       query: params.get("q") ?? "",
-      keys: ["close"],
+      keys: ["copy", "copyText", "open", "reveal", "close"],
       notices: [params.has("win10") && "win10", params.has("noocr") && "noOcr"].filter(Boolean),
       folders: ["C:\\Users\\you\\Pictures\\Screenshots", "C:\\Users\\you\\Videos\\Captures"],
     }),
@@ -718,6 +722,10 @@ export async function createMock(params) {
     dismissNotice: async () => {},
     openLanguageSettings: async () => {},
     hide: async () => {},
+    copyImage: async () => fail(),
+    copyText: async () => fail(),
+    openFile: async () => fail(),
+    revealFile: async () => fail(),
     onStatus: (listener) => listeners.push(listener),
     onShown: () => {},
   };

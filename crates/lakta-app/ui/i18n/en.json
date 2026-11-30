@@ -50,5 +50,10 @@
   "keys.soon": "Coming in the next update",
   "preview.noText": "No text was found in this screenshot.",
   "empty.failed.title": "Lakta couldn't search just now",
-  "empty.failed.body": "Type again to try once more."
+  "empty.failed.body": "Type again to try once more.",
+  "failed.copy.missing": "Couldn't copy: the file was moved or deleted.",
+  "failed.open.missing": "Couldn't open: the file was moved or deleted.",
+  "failed.reveal.missing": "Couldn't show it: the file was moved or deleted.",
+  "failed.busy": "Couldn't copy: another app is using the clipboard. Try again.",
+  "failed.other": "That didn't work. Try again."
 }

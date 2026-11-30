@@ -183,6 +183,7 @@ function tile(hit, index, width, height, row) {
     inResults = true;
     select(index);
   });
+  node.addEventListener("dblclick", () => perform("open"));
   tiles[index] = { node, row, width, height };
   if (hit.marks === null) marksObserver.observe(node);
   return node;
@@ -324,6 +325,66 @@ function moveRows(direction) {
   select(nearest.index);
 }
 
+// ---- Actions on the selected result ----
+
+/** The action a key press asks for, or null. `code` keeps Ctrl+Shift+C
+ * working whatever the keyboard layout (an Arabic layout types ؤ there). */
+function actionFor(event) {
+  if (event.isComposing) return null;
+  const mods = `${event.ctrlKey ? "c" : ""}${event.shiftKey ? "s" : ""}${event.altKey ? "a" : ""}`;
+  if (event.key === "Enter") return { "": "copy", c: "open", a: "reveal" }[mods] ?? null;
+  if (event.code === "KeyC" && mods === "cs") return "copyText";
+  return null;
+}
+
+const ACTIONS = {
+  copy: (id) => api.copyImage(id),
+  copyText: (id) => api.copyText(id),
+  open: (id) => api.openFile(id),
+  reveal: (id) => api.revealFile(id),
+};
+
+let busy = false;
+let messageTimer;
+
+/** Runs `action` on the selected result. The window hides once it worked,
+ * since the next step happens elsewhere; if it failed, it stays and the
+ * footer says why. */
+async function perform(action) {
+  const hit = hits[selected];
+  if (!hit || busy) return;
+  busy = true;
+  try {
+    await ACTIONS[action](hit.id);
+    api.hide();
+  } catch (error) {
+    showMessage(failureText(action, String(error)));
+  } finally {
+    busy = false;
+  }
+}
+
+/** `reason` is the command's error code: "missing", "busy" or anything else. */
+function failureText(action, reason) {
+  if (reason === "busy") return t("failed.busy");
+  if (reason === "missing" && action !== "copyText") {
+    return t(`failed.${action === "copy" ? "copy" : action}.missing`);
+  }
+  return t("failed.other");
+}
+
+/** Shows `text` where the result count is, for 4 seconds. */
+function showMessage(text) {
+  clearTimeout(messageTimer);
+  ui.count.textContent = text;
+  ui.count.classList.add("message");
+  ui.announce.textContent = text;
+  messageTimer = setTimeout(() => {
+    ui.count.classList.remove("message");
+    renderCount();
+  }, 4000);
+}
+
 function onKeyDown(event) {
   // A click on a button or on the preview's text moves focus off the box;
   // typing brings it back, so the character lands in the query.
@@ -332,6 +393,12 @@ function onKeyDown(event) {
   if (event.key === "Escape") {
     event.preventDefault();
     api.hide();
+    return;
+  }
+  const action = actionFor(event);
+  if (action) {
+    event.preventDefault();
+    perform(action);
     return;
   }
   if (!hits.length || event.altKey || event.ctrlKey || event.metaKey) return;
@@ -460,6 +527,7 @@ function countText() {
 }
 
 function renderCount() {
+  if (ui.count.classList.contains("message")) return; // a failure message is showing
   ui.count.textContent = hits.length ? countText() : "";
   clearTimeout(announceTimer);
   announceTimer = setTimeout(() => {
@@ -529,6 +597,7 @@ function renderKeys() {
     ["copy", "Enter"],
     ["copyText", "Ctrl+Shift+C"],
     ["open", "Ctrl+Enter"],
+    ["reveal", "Alt+Enter"],
     ["close", "Esc"],
   ];
   ui.keys.replaceChildren(
