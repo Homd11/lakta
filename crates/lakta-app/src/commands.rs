@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use lakta_core::engine::{Hit, MarkedText, Screenshot};
+use lakta_core::engine::{GameSession, Hit, MarkedText, Review, Screenshot};
 use lakta_core::files::is_cloud_only;
 use lakta_windows::{clipboard, files, shell};
 use serde::Serialize;
@@ -11,6 +11,7 @@ use tauri::State;
 use crate::indexer::Control;
 use crate::notices;
 use crate::progress::StatusDto;
+use crate::review;
 use crate::state::{AppState, lock};
 use crate::window;
 
@@ -115,6 +116,90 @@ pub async fn remove_tag(
 #[tauri::command]
 pub async fn tag_suggestions(state: State<'_, AppState>, id: i64) -> Result<Vec<String>, String> {
     lock(&state.tagger).suggestions(id).map_err(tag_error)
+}
+
+/// The session part of a review, as `api.js` documents it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionDto {
+    id: i64,
+    app: String,
+    exe: String,
+    started_at: i64,
+    ended_at: Option<i64>,
+}
+
+/// The reply to `reviewSession()`.
+#[derive(Debug, Serialize)]
+pub struct ReviewDto {
+    session: SessionDto,
+    shots: Vec<HitDto>,
+    suggestions: Vec<String>,
+}
+
+/// A review in the window's shape. `modified` gives a screenshot's file
+/// time (Unix milliseconds) for its picture URLs.
+pub fn review_dto(review: Review, modified: impl Fn(i64) -> i64) -> ReviewDto {
+    let GameSession {
+        id,
+        app,
+        exe,
+        started_at,
+        ended_at,
+    } = review.session;
+    ReviewDto {
+        session: SessionDto {
+            id,
+            app,
+            exe,
+            started_at,
+            ended_at,
+        },
+        shots: review
+            .shots
+            .into_iter()
+            .map(|hit| {
+                let version = modified(hit.id);
+                hit_dto(hit, version)
+            })
+            .collect(),
+        suggestions: review.suggestions,
+    }
+}
+
+#[tauri::command]
+pub async fn review_session(
+    state: State<'_, AppState>,
+    id: Option<i64>,
+) -> Result<Option<ReviewDto>, String> {
+    let Some(review) = lock(&state.tagger).review_session(id).map_err(tag_error)? else {
+        return Ok(None);
+    };
+    let searcher = lock(&state.searcher);
+    Ok(Some(review_dto(review, |shot| {
+        searcher
+            .screenshot(shot)
+            .ok()
+            .flatten()
+            .map_or(0, |screenshot| screenshot.modified)
+    })))
+}
+
+#[tauri::command]
+pub async fn finish_review(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: Option<i64>,
+    saved: bool,
+) -> Result<(), String> {
+    // Reviewed whether saved or skipped: the user has been through it.
+    if let Some(id) = id {
+        lock(&state.tagger).mark_reviewed(id).map_err(tag_error)?;
+    }
+    // Ids and the choice only, never what was tagged.
+    eprintln!("review finished (saved: {saved})");
+    review::close(&app);
+    Ok(())
 }
 
 /// The reply to `init()`.
@@ -376,6 +461,37 @@ mod tests {
         assert_eq!(
             tag_error(lakta_core::engine::EngineError::BadTag),
             "a tag must be 1 to 40 characters"
+        );
+    }
+
+    #[test]
+    fn a_review_has_the_shape_the_review_window_expects() {
+        let review = Review {
+            session: GameSession {
+                id: 5,
+                app: "Arena".to_owned(),
+                exe: "arena.exe".to_owned(),
+                started_at: 100,
+                ended_at: None,
+            },
+            shots: vec![hit(r"C:\Shots\a.png")],
+            suggestions: vec!["Ace".to_owned()],
+        };
+
+        let json = serde_json::to_value(review_dto(review, |_| 9)).unwrap();
+
+        assert_eq!(
+            json["session"],
+            serde_json::json!({
+                "id": 5, "app": "Arena", "exe": "arena.exe", "startedAt": 100, "endedAt": null
+            })
+        );
+        assert_eq!(json["suggestions"], serde_json::json!(["Ace"]));
+        assert_eq!(json["shots"][0]["id"], 42);
+        assert_eq!(json["shots"][0]["tags"], serde_json::json!(["Ace"]));
+        assert_eq!(
+            json["shots"][0]["thumb"],
+            "http://lakta.localhost/thumb/42?v=9"
         );
     }
 

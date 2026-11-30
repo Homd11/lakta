@@ -100,11 +100,7 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         builder = builder.data_directory(dir);
     }
     let window = builder.build()?;
-    // Without a title bar Windows 11 leaves the corners square.
-    if let Ok(hwnd) = window.hwnd() {
-        lakta_windows::window_frame::round_corners(hwnd.0 as isize);
-    }
-    let _ = window.with_webview(|webview| disable_browser_keys(&webview));
+    style(&window);
 
     let handle = app.clone();
     window.on_window_event(move |event| {
@@ -118,6 +114,16 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         }
     });
     Ok(window)
+}
+
+/// What every frameless window of ours needs after it is built: rounded
+/// corners and no browser shortcuts.
+pub fn style(window: &WebviewWindow) {
+    // Without a title bar Windows 11 leaves the corners square.
+    if let Ok(hwnd) = window.hwnd() {
+        lakta_windows::window_frame::round_corners(hwnd.0 as isize);
+    }
+    let _ = window.with_webview(|webview| disable_browser_keys(&webview));
 }
 
 /// Turns off WebView2's browser shortcuts (find, print, reload, zoom and the

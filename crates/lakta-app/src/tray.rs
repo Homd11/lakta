@@ -11,7 +11,7 @@ use crate::indexer::Control;
 use crate::progress::StatusDto;
 use crate::state::{AppState, lock};
 use crate::strings::{TrayLabels, game_tooltip, tooltip};
-use crate::{shortcut, window};
+use crate::{review, shortcut, window};
 
 const ICON: &[u8] = include_bytes!("../icons/tray.png");
 const HOTKEY_PREFIX: &str = "hotkey:";
@@ -34,10 +34,14 @@ pub fn build(app: &AppHandle, state: &AppState) -> tauri::Result<()> {
 
     let search = MenuItem::with_id(app, "search", &labels.search, true, None::<&str>)?;
     let pause = MenuItem::with_id(app, "pause", &labels.pause_or_resume, true, None::<&str>)?;
+    let review = MenuItem::with_id(app, "review", &labels.review, true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", &labels.settings, false, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", &labels.quit, true, None::<&str>)?;
 
-    let mut menu = MenuBuilder::new(app).item(&search).item(&pause);
+    let mut menu = MenuBuilder::new(app)
+        .item(&search)
+        .item(&review)
+        .item(&pause);
     let mut shortcuts = None;
     if hotkey.is_none() {
         let taken = lock(&state.settings).hotkey.clone();
@@ -85,6 +89,7 @@ pub fn build(app: &AppHandle, state: &AppState) -> tauri::Result<()> {
 fn on_menu(app: &AppHandle, id: &str) {
     match id {
         "search" => window::show_soon(app),
+        "review" => review::open_soon(app, None, true),
         "pause" => {
             if let Some(state) = app.try_state::<AppState>() {
                 let paused = lock(&state.status).state == "paused";

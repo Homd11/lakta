@@ -65,6 +65,8 @@ pub struct TrayLabels {
     pub search: String,
     /// "Pause indexing" while indexing runs, "Resume indexing" while paused.
     pub pause_or_resume: String,
+    /// Opens the tag review for the latest game session.
+    pub review: String,
     pub shortcut: String,
     pub settings: String,
     pub quit: String,
@@ -82,6 +84,7 @@ impl TrayLabels {
         Self {
             search,
             pause_or_resume: strings.get(pause).to_owned(),
+            review: strings.get("tray.review").to_owned(),
             shortcut: strings.get("tray.shortcut").to_owned(),
             settings: strings.get("tray.settings").to_owned(),
             quit: strings.get("tray.quit").to_owned(),
@@ -171,6 +174,7 @@ mod tests {
             "tray.resume",
             "tray.shortcut",
             "tray.settings",
+            "tray.review",
             "tray.quit",
         ] {
             assert!(english.contains_key(key), "en: {key}");
@@ -187,6 +191,16 @@ mod tests {
 
         let labels = TrayLabels::choose(&strings, false, None);
         assert_eq!(labels.search, "Search");
+    }
+
+    #[test]
+    fn the_review_item_offers_the_game_screenshots() {
+        let strings = Strings::for_language("en");
+
+        assert_eq!(
+            TrayLabels::choose(&strings, false, None).review,
+            "Tag recent game screenshots"
+        );
     }
 
     #[test]

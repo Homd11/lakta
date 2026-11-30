@@ -9,6 +9,7 @@ mod notices;
 mod placement;
 mod progress;
 mod protocol;
+mod review;
 mod route;
 mod settings;
 mod shortcut;
@@ -59,6 +60,8 @@ fn main() {
             commands::add_tag,
             commands::remove_tag,
             commands::tag_suggestions,
+            commands::review_session,
+            commands::finish_review,
         ])
         .setup(|app| setup(app).map_err(Into::into))
         .build(tauri::generate_context!());
@@ -91,6 +94,7 @@ fn setup(app: &mut tauri::App) -> Result<(), String> {
     // The indexing thread creates the database, so the searchers (which only
     // read) are opened after it reports ready.
     let publisher = handle.clone();
+    let opener = handle.clone();
     let overrides = settings.game_overrides.clone();
     let started = indexer::start(
         data_dir.join("lakta.db"),
@@ -103,6 +107,7 @@ fn setup(app: &mut tauri::App) -> Result<(), String> {
             tray::update(&publisher, &status);
             let _ = publisher.emit_to("main", "status", &status);
         },
+        move |id| review::open_soon(&opener, Some(id), false),
     )?;
     let open =
         || Searcher::open(&data_dir.join("lakta.db"), WindowsClock).map_err(|e| e.to_string());

@@ -19,6 +19,7 @@ use lakta_windows::system::WindowsClock;
 use lakta_windows::watcher::{FileEvent, FolderChange, Poll, Waker, WatchedFolders};
 
 use crate::progress::{Gate, StatusDto};
+use crate::review;
 
 /// Asks from the tray and the window.
 #[derive(Debug, Clone, Copy)]
@@ -58,6 +59,7 @@ pub fn start(
     folders: Vec<PathBuf>,
     game_overrides: HashMap<String, bool>,
     publish: impl Fn(StatusDto) + Send + 'static,
+    review: impl Fn(i64) + Send + 'static,
 ) -> Result<Started, String> {
     let (ready_tx, ready_rx) = channel::<Result<Started, String>>();
     let (controls, control_rx) = channel();
@@ -72,6 +74,7 @@ pub fn start(
                 control_rx,
                 &ready_tx,
                 &publish,
+                Box::new(review),
             );
         })
         .map_err(|error| error.to_string())?;
@@ -80,6 +83,10 @@ pub fn start(
         .map_err(|_| "the indexing thread stopped while starting".to_owned())?
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one thread entry point; a struct would only rename the arguments"
+)]
 fn thread_main(
     db: &Path,
     configured: &[PathBuf],
@@ -88,6 +95,7 @@ fn thread_main(
     control_rx: Receiver<Control>,
     ready: &Sender<Result<Started, String>>,
     publish: &dyn Fn(StatusDto),
+    review: Box<dyn Fn(i64) + Send>,
 ) {
     // The engine only decides and stores; OCR runs on the workers.
     let engine = match WindowsRecognizer::new(&[])
@@ -176,6 +184,7 @@ fn thread_main(
         control_rx,
         window_rx,
         _tracker: tracker.ok(),
+        review,
         error: None,
     };
     run.go(&mut folders, publish);
@@ -203,6 +212,8 @@ struct Loop {
     /// Foreground-window changes from the tracker.
     window_rx: Receiver<WindowEvent>,
     _tracker: Option<ForegroundTracker>,
+    /// Told of each session that ended with screenshots to review.
+    review: Box<dyn Fn(i64) + Send>,
     /// Set when a database write failed; cleared by the next success.
     error: Option<String>,
 }
@@ -356,6 +367,9 @@ impl Loop {
                     if let Outcome::GameSessionEnded { id, screenshots } = outcome {
                         // Counts only, never names or titles.
                         eprintln!("game session {id} ended with {screenshots} screenshots");
+                        if let Some(id) = review::session_to_review(&outcome) {
+                            (self.review)(id);
+                        }
                     }
                 }
             }
