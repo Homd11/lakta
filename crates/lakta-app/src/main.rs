@@ -52,6 +52,10 @@ fn main() {
             commands::dismiss_notice,
             commands::open_language_settings,
             commands::hide_window,
+            commands::copy_image,
+            commands::copy_text,
+            commands::open_file,
+            commands::reveal_file,
         ])
         .setup(|app| setup(app).map_err(Into::into))
         .build(tauri::generate_context!());

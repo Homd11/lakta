@@ -1,6 +1,10 @@
 //! The commands `ui/api.js` calls, and the JSON they return.
 
-use lakta_core::engine::Hit;
+use std::path::{Path, PathBuf};
+
+use lakta_core::engine::{Hit, MarkedText, Screenshot};
+use lakta_core::files::is_cloud_only;
+use lakta_windows::{clipboard, files, shell};
 use serde::Serialize;
 use tauri::State;
 
@@ -85,8 +89,7 @@ pub async fn init(state: State<'_, AppState>) -> Result<InitDto, String> {
     let build = notices::effective_build(state.windows_build, fake.as_deref());
     Ok(InitDto {
         language: state.language.clone(),
-        // Copy, open and show-in-folder arrive with ticket 09.
-        keys: vec!["close"],
+        keys: vec!["copy", "copyText", "open", "reveal", "close"],
         notices: notices::select(build, &dismissed, state.no_ocr, hotkey_failed),
         folders: state
             .folders
@@ -190,6 +193,81 @@ pub async fn open_language_settings() -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+/// The file of an indexed screenshot. An id the index doesn't know is
+/// `"missing"`; the window never names a path.
+fn indexed_file(found: Result<Option<Screenshot>, impl ToString>) -> Result<PathBuf, String> {
+    match found {
+        Ok(Some(shot)) => Ok(shot.path),
+        Ok(None) => Err("missing".to_owned()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// A screenshot's whole OCR text, from the index.
+fn ocr_text(found: Result<Option<MarkedText>, impl ToString>) -> Result<String, String> {
+    match found {
+        Ok(Some(marked)) => Ok(marked.text),
+        Ok(None) => Err("missing".to_owned()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// The error string the window understands.
+fn code(error: &lakta_windows::Error) -> String {
+    match error {
+        lakta_windows::Error::Missing(_) => "missing".to_owned(),
+        lakta_windows::Error::ClipboardBusy => "busy".to_owned(),
+        other => other.to_string(),
+    }
+}
+
+/// Looks the screenshot up by id, then runs `act` on its file on a blocking
+/// thread (clipboard retries and image decoding must not stall the runtime).
+async fn on_file(
+    state: &State<'_, AppState>,
+    id: i64,
+    act: fn(&Path) -> lakta_windows::Result<()>,
+) -> Result<(), String> {
+    let path = indexed_file(lock(&state.searcher).screenshot(id))?;
+    tauri::async_runtime::spawn_blocking(move || act(&path).map_err(|error| code(&error)))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn copy_image(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    on_file(&state, id, |path| {
+        // Reading a cloud-only file would download it.
+        if files::attributes(path).is_ok_and(is_cloud_only) {
+            return Err(lakta_windows::Error::Shell(
+                "the file is only in the cloud".to_owned(),
+            ));
+        }
+        clipboard::set_image(path)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn copy_text(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    let text = ocr_text(lock(&state.searcher).text(id, ""))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        clipboard::set_text(&text).map_err(|error| code(&error))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn open_file(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    on_file(&state, id, shell::open).await
+}
+
+#[tauri::command]
+pub async fn reveal_file(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    on_file(&state, id, shell::reveal).await
+}
+
 #[tauri::command]
 pub async fn hide_window(app: tauri::AppHandle) -> Result<(), String> {
     window::hide(&app);
@@ -213,6 +291,58 @@ mod tests {
             highlights: vec![(12, 19)],
             captured_at: 1_764_000_000,
         }
+    }
+
+    fn shot(path: &str) -> Screenshot {
+        Screenshot {
+            path: PathBuf::from(path),
+            width: 10,
+            height: 10,
+            modified: 1,
+        }
+    }
+
+    #[test]
+    fn an_indexed_id_gives_its_file() {
+        let found: Result<_, String> = Ok(Some(shot(r"C:\Shots\a.png")));
+
+        assert_eq!(indexed_file(found), Ok(PathBuf::from(r"C:\Shots\a.png")));
+    }
+
+    #[test]
+    fn an_unknown_id_is_missing() {
+        let found: Result<Option<Screenshot>, String> = Ok(None);
+
+        assert_eq!(indexed_file(found), Err("missing".to_owned()));
+    }
+
+    #[test]
+    fn an_index_failure_is_a_plain_message() {
+        let found: Result<Option<Screenshot>, String> = Err("disk I/O error".to_owned());
+
+        assert_eq!(indexed_file(found), Err("disk I/O error".to_owned()));
+    }
+
+    #[test]
+    fn a_file_that_is_gone_is_missing_and_a_busy_clipboard_is_busy() {
+        let gone = lakta_windows::Error::Missing(PathBuf::from(r"C:\Shots\a.png"));
+
+        assert_eq!(code(&gone), "missing");
+        assert_eq!(code(&lakta_windows::Error::ClipboardBusy), "busy");
+        let other = lakta_windows::Error::Shell("no viewer".to_owned());
+        assert_eq!(code(&other), "shell error: no viewer");
+    }
+
+    #[test]
+    fn the_text_to_copy_is_the_whole_ocr_text() {
+        let found: Result<_, String> = Ok(Some(MarkedText {
+            text: "Invoice 4512".to_owned(),
+            highlights: Vec::new(),
+        }));
+
+        assert_eq!(ocr_text(found), Ok("Invoice 4512".to_owned()));
+        let none: Result<Option<MarkedText>, String> = Ok(None);
+        assert_eq!(ocr_text(none), Err("missing".to_owned()));
     }
 
     #[test]
