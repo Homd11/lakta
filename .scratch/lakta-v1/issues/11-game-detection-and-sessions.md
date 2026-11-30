@@ -10,7 +10,7 @@
 
 **Status:** ready-for-agent
 
-- [ ] With fake foreground and clock events: no OCR calls happen while in game, and they resume afterwards.
-- [ ] A screenshot taken during a game is searchable by app name right away, and by its text after the game ends.
-- [ ] A session ends when the game process exits, and its screenshots are linked to it.
-- [ ] A fullscreen browser or video player doesn't count as a game, and the user override wins over the detection.
+- [x] With fake foreground and clock events: no OCR calls happen while in game, and they resume afterwards.
+- [x] A screenshot taken during a game is searchable by app name right away, and by its text after the game ends.
+- [x] A session ends when the game process exits, and its screenshots are linked to it.
+- [x] A fullscreen browser or video player doesn't count as a game, and the user override wins over the detection.
