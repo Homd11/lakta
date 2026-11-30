@@ -495,8 +495,10 @@ mark {
   white-space: nowrap;
 }
 
-/* A failed action says why, where the count was. */
+/* A failed action says why, where the count was. It takes the whole footer
+   for its 4 seconds, so the sentence is never cut off. */
 .count.message { color: var(--graphite); }
+.footer:has(.count.message) .keys { display: none; }
 
 .keys {
   display: flex;

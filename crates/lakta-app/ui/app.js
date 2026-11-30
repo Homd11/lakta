@@ -333,7 +333,9 @@ function actionFor(event) {
   if (event.isComposing) return null;
   const mods = `${event.ctrlKey ? "c" : ""}${event.shiftKey ? "s" : ""}${event.altKey ? "a" : ""}`;
   if (event.key === "Enter") return { "": "copy", c: "open", a: "reveal" }[mods] ?? null;
-  if (event.code === "KeyC" && mods === "cs") return "copyText";
+  // Some input tools send no key position; fall back to the letter then.
+  const isC = event.code === "KeyC" || (!event.code && event.key.toLowerCase() === "c");
+  if (isC && mods === "cs") return "copyText";
   return null;
 }
 

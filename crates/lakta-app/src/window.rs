@@ -104,6 +104,7 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     if let Ok(hwnd) = window.hwnd() {
         lakta_windows::window_frame::round_corners(hwnd.0 as isize);
     }
+    let _ = window.with_webview(|webview| disable_browser_keys(&webview));
 
     let handle = app.clone();
     window.on_window_event(move |event| {
@@ -117,6 +118,28 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         }
     });
     Ok(window)
+}
+
+/// Turns off WebView2's browser shortcuts (find, print, reload, zoom and the
+/// developer tools keys). WebView2 handles them before the page sees them,
+/// so without this `Ctrl+Shift+C` (copy text) never reaches the window: it
+/// is the developer tools' inspect key. Copy and paste keep working.
+fn disable_browser_keys(webview: &tauri::webview::PlatformWebview) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+    use windows_core::Interface;
+    // SAFETY: COM calls on the webview's own controller, made on the thread
+    // Tauri runs `with_webview` callbacks on.
+    unsafe {
+        let Ok(core) = webview.controller().CoreWebView2() else {
+            return;
+        };
+        let Ok(settings) = core.Settings() else {
+            return;
+        };
+        if let Ok(settings) = settings.cast::<ICoreWebView2Settings3>() {
+            let _ = settings.SetAreBrowserAcceleratorKeysEnabled(false);
+        }
+    }
 }
 
 /// Moves the window to the monitor with the mouse cursor: centred, its top
