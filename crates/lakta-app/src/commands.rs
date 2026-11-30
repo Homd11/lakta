@@ -34,6 +34,10 @@ pub struct HitDto {
     pub snippet: Option<String>,
     pub highlights: Vec<(usize, usize)>,
     pub marks: Option<Vec<[f32; 4]>>,
+    /// The app in front when it was taken, and that window's title.
+    pub app: Option<String>,
+    pub title: Option<String>,
+    pub title_highlights: Vec<(usize, usize)>,
 }
 
 /// A hit in the window's shape. `modified` (Unix milliseconds) goes into the
@@ -60,6 +64,9 @@ pub fn hit_dto(hit: Hit, modified: i64) -> HitDto {
         snippet: hit.snippet,
         highlights: hit.highlights,
         marks: hit.marks,
+        app: hit.app,
+        title: hit.title,
+        title_highlights: hit.title_highlights,
     }
 }
 
@@ -372,6 +379,24 @@ mod tests {
         ] {
             assert!(json.get(key).is_some(), "missing {key}");
         }
+    }
+
+    #[test]
+    fn the_app_clue_is_sent_or_null() {
+        let mut clued = hit(r"C:\Shots\a.png");
+        clued.app = Some("Google Chrome".to_owned());
+        clued.title = Some("Aces - YouTube".to_owned());
+        clued.title_highlights = vec![(0, 4)];
+
+        let json = serde_json::to_value(hit_dto(clued, 7)).unwrap();
+        assert_eq!(json["app"], "Google Chrome");
+        assert_eq!(json["title"], "Aces - YouTube");
+        assert_eq!(json["titleHighlights"], serde_json::json!([[0, 4]]));
+
+        let bare = serde_json::to_value(hit_dto(hit(r"C:\Shots\b.png"), 7)).unwrap();
+        assert!(bare["app"].is_null());
+        assert!(bare["title"].is_null());
+        assert_eq!(bare["titleHighlights"], serde_json::json!([]));
     }
 
     #[test]
