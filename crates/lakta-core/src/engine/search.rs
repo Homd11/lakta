@@ -104,7 +104,7 @@ impl Searcher {
             .db
             .query_row(
                 "SELECT path, width, height, modified FROM screenshot
-                 WHERE id = ?1 AND status = 'indexed'",
+                 WHERE id = ?1 AND status IN ('indexed', 'pending')",
                 [id],
                 |row| {
                     Ok(Screenshot {
@@ -147,7 +147,7 @@ pub(super) fn search(
     if !other.is_empty() {
         sql.push_str(
             "FROM search_index JOIN screenshot s ON s.id = search_index.rowid
-             WHERE search_index MATCH ? AND s.status = 'indexed'",
+             WHERE search_index MATCH ? AND s.status IN ('indexed', 'pending')",
         );
         values.push(super::fts_expression(&other).into());
         order = rank("search_index");
@@ -160,13 +160,14 @@ pub(super) fn search(
     } else if let Some(expression) = &words_expression {
         sql.push_str(
             "FROM search_words JOIN screenshot s ON s.id = search_words.rowid
-             WHERE search_words MATCH ? AND s.status = 'indexed'",
+             WHERE search_words MATCH ? AND s.status IN ('indexed', 'pending')",
         );
         values.push(expression.clone().into());
         order = rank("search_words");
     } else {
-        // Files that failed to read have a record but nothing to show.
-        sql.push_str("FROM screenshot s WHERE s.status = 'indexed'");
+        // Files that failed to read have a record but nothing to show; ones
+        // still waiting for their text (taken in a game) are shown.
+        sql.push_str("FROM screenshot s WHERE s.status IN ('indexed', 'pending')");
         order = String::new();
     }
     if let Some(range) = query.range {

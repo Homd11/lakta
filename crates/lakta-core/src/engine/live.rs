@@ -86,6 +86,9 @@ pub enum Outcome {
     /// The file couldn't be read after every retry; the next `reconcile`
     /// tries again.
     Failed { path: PathBuf, message: String },
+    /// A game's process exited and its session ended. Only sessions with
+    /// screenshots are reported (`Engine::processes_alive`), for the review.
+    GameSessionEnded { id: i64, screenshots: usize },
 }
 
 /// Pending work, keyed by lower-cased path (Windows paths ignore case).
@@ -164,6 +167,8 @@ pub struct Status {
     /// New files (not catch-up) waiting or being read.
     pub live_pending: usize,
     pub paused: bool,
+    /// A game is in front, so reading waits until it isn't.
+    pub in_game: bool,
     /// Jobs handed out and not yet completed.
     pub in_flight: usize,
 }
@@ -299,6 +304,7 @@ impl<R: TextRecognizer> Engine<R> {
             backlog_total: self.backlog_total.get(),
             live_pending: self.pending(false),
             paused: self.paused.get(),
+            in_game: self.in_game.get(),
             in_flight: self.in_flight.borrow().len(),
         }
     }
@@ -355,7 +361,9 @@ impl<R: TextRecognizer> Engine<R> {
     ) -> bool {
         match task.action {
             // A file being read has no second job until it's back.
-            Action::Index => !self.paused.get() && !in_flight.contains_key(key),
+            Action::Index => {
+                !self.paused.get() && !self.in_game.get() && !in_flight.contains_key(key)
+            }
             Action::Remove => !(task.held && indexing_pending),
         }
     }
@@ -504,11 +512,20 @@ impl<R: TextRecognizer> Engine<R> {
                 }
                 // Only a live file that isn't in the index yet is new: files
                 // found by reconcile, and ones read again, get no new clue.
-                let clue = if backlog || self.stored_status(path)?.is_some() {
-                    None
-                } else {
+                let is_new = !backlog && self.stored_status(path)?.is_none();
+                let clue = if is_new {
                     self.clue_for_new_file(stat.as_ref())
+                } else {
+                    None
                 };
+                // In a game the file waits for its OCR, but it is recorded
+                // now so it can be found by its app (never a cloud-only one:
+                // that is recorded as skipped when its turn comes).
+                if let (true, true, Some(stat)) = (is_new, self.in_game.get(), &stat) {
+                    if !is_cloud_only(stat.attributes) {
+                        self.store_pending(path, stat, clue.as_ref())?;
+                    }
+                }
                 queue.insert(
                     key(path),
                     Task {

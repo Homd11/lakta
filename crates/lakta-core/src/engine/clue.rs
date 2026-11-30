@@ -25,6 +25,11 @@ pub struct WindowEvent {
     pub title: String,
     /// The window class, which tells the shell's windows from real ones.
     pub class: String,
+    /// The window's process id, which a game session lives and dies with.
+    pub pid: u32,
+    /// The window covers its whole monitor, or Windows says a fullscreen
+    /// game or "busy" app is running. Worked out by the tracker.
+    pub fullscreen: bool,
 }
 
 /// What was in front: stored with a screenshot.
@@ -99,7 +104,7 @@ fn is_snip_tool(event: &WindowEvent) -> bool {
         .any(|exe| exe.eq_ignore_ascii_case(&event.exe))
 }
 
-fn is_ignored(event: &WindowEvent) -> bool {
+pub(super) fn is_ignored(event: &WindowEvent) -> bool {
     if IGNORED_EXES
         .iter()
         .any(|exe| exe.eq_ignore_ascii_case(&event.exe))

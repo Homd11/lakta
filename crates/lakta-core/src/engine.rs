@@ -14,6 +14,7 @@ use crate::ocr_merge::{EngineOutput, Word, merge};
 use crate::query::Query;
 
 mod clue;
+mod game;
 mod live;
 mod search;
 
@@ -151,6 +152,10 @@ pub struct Engine<R> {
     backlog_total: std::cell::Cell<usize>,
     /// The recent foreground windows, for the app clue (see `clue`).
     windows: RefCell<clue::History>,
+    /// A game is in front: OCR waits (see `game`).
+    in_game: std::cell::Cell<bool>,
+    /// The user's per-app game choices, exe names in lower case.
+    game_overrides: RefCell<std::collections::HashMap<String, bool>>,
 }
 
 /// Most results a search returns.
@@ -158,7 +163,7 @@ const MAX_RESULTS: i64 = 200;
 
 /// Bumped whenever the schema changes. An older index is rebuilt from
 /// scratch: it's a cache of the screenshots, which re-indexing restores.
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 /// Version 5 to 6, in place: the app clue columns. Rebuilding would mean
 /// reading every screenshot again, which takes minutes.
@@ -185,8 +190,9 @@ const SCHEMA: &str = "
         modified    INTEGER NOT NULL DEFAULT 0,
         -- 'failed' files keep a record so the next startup retries them;
         -- 'skipped_cloud' files are known but cloud-only, never read.
-        -- ('pending' is reserved for the background backlog.)
-        status      TEXT NOT NULL DEFAULT 'indexed'
+        -- 'pending' files were recorded while a game was in front: known by
+        -- name and app, their text comes after the game.
+        status     TEXT NOT NULL DEFAULT 'indexed'
                     CHECK (status IN ('pending', 'indexed', 'failed', 'skipped_cloud')),
         -- Hash of the file's bytes, computed once per file version. It finds
         -- a renamed or moved file's record again. NULL when never hashed.
@@ -196,10 +202,24 @@ const SCHEMA: &str = "
         -- window). Screenshots found by reconciling have none.
         app         TEXT,
         app_exe     TEXT,
-        title       TEXT
+        title       TEXT,
+        -- The game session it was taken in (see `game`).
+        game_session_id INTEGER
     );
     CREATE INDEX screenshot_captured_at ON screenshot (captured_at);
     CREATE INDEX screenshot_content_hash ON screenshot (content_hash);
+    CREATE INDEX screenshot_game_session ON screenshot (game_session_id);
+    CREATE TABLE game_session (
+        id         INTEGER PRIMARY KEY,
+        exe        TEXT NOT NULL COLLATE NOCASE,
+        app        TEXT NOT NULL,
+        pid        INTEGER NOT NULL,
+        -- Unix seconds; ended_at is NULL while the game's process runs.
+        started_at INTEGER NOT NULL,
+        ended_at   INTEGER,
+        -- Whether the user has been through its screenshots (ticket 13).
+        reviewed   INTEGER NOT NULL DEFAULT 0
+    );
     -- Normalized copies of everything searchable; rowid = screenshot.id.
     -- tags stay empty until the ticket that fills them.
     CREATE VIRTUAL TABLE search_index
@@ -226,14 +246,18 @@ impl<R: TextRecognizer> Engine<R> {
 
     fn with_connection(db: Connection, recognizer: R, clock: Box<dyn Clock>) -> Result<Self> {
         let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version == 5 {
+        if version == 5 || version == 6 {
             let tx = db.unchecked_transaction()?;
-            db.execute_batch(MIGRATE_5_TO_6)?;
+            if version == 5 {
+                db.execute_batch(MIGRATE_5_TO_6)?;
+            }
+            db.execute_batch(game::MIGRATE_6_TO_7)?;
             db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         } else if version != SCHEMA_VERSION {
             db.execute_batch(
-                "DROP TABLE IF EXISTS screenshot;
+                "DROP TABLE IF EXISTS game_session;
+                 DROP TABLE IF EXISTS screenshot;
                  DROP TABLE IF EXISTS search_index;
                  DROP TABLE IF EXISTS search_words;",
             )?;
@@ -250,6 +274,8 @@ impl<R: TextRecognizer> Engine<R> {
             paused: std::cell::Cell::default(),
             backlog_total: std::cell::Cell::default(),
             windows: RefCell::default(),
+            in_game: std::cell::Cell::default(),
+            game_overrides: RefCell::default(),
         })
     }
 
@@ -257,6 +283,7 @@ impl<R: TextRecognizer> Engine<R> {
     /// appear afterwards are matched to the window that was in front when the
     /// file was created, so keep these coming in order.
     pub fn window_changed(&self, event: WindowEvent) {
+        self.track_game(&event);
         self.windows.borrow_mut().push(event);
     }
 
@@ -373,14 +400,9 @@ impl<R: TextRecognizer> Engine<R> {
         });
         let title = title.map_or_else(String::new, |title| normalize(&title));
         self.delete_search_rows(id)?;
-        for table in ["search_index", "search_words"] {
-            self.db.execute(
-                &format!(
-                    "INSERT INTO {table} (rowid, name, folder, body, app, title, tags)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, '')"
-                ),
-                params![id, name, folder, body, app, title],
-            )?;
+        write_search_rows(&self.db, id, &name, &folder, &body, &app, &title)?;
+        if let Some(exe) = app_exe.as_deref() {
+            self.link_session(id, exe, captured_at)?;
         }
         tx.commit()?;
         Ok(())
@@ -415,6 +437,28 @@ impl<R: TextRecognizer> Engine<R> {
     pub fn marks(&self, text: &str, ids: &[i64]) -> Result<Vec<(i64, Vec<[f32; 4]>)>> {
         search::marks(&self.db, &*self.clock, text, ids)
     }
+}
+
+/// Adds screenshot `id` to both search tables. All text is already normalized.
+fn write_search_rows(
+    db: &Connection,
+    id: i64,
+    name: &str,
+    folder: &str,
+    body: &str,
+    app: &str,
+    title: &str,
+) -> Result<()> {
+    for table in ["search_index", "search_words"] {
+        db.execute(
+            &format!(
+                "INSERT INTO {table} (rowid, name, folder, body, app, title, tags)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, '')"
+            ),
+            params![id, name, folder, body, app, title],
+        )?;
+    }
+    Ok(())
 }
 
 /// The file name and its folder's name, as stored for searching.
@@ -2732,6 +2776,8 @@ mod tests {
             app: app.to_owned(),
             title: title.to_owned(),
             class: "Chrome_WidgetWin_1".to_owned(),
+            pid: 1,
+            fullscreen: false,
         }
     }
 
@@ -3114,5 +3160,248 @@ mod tests {
         }
         assert_eq!(paths(&engine.search("chrome").unwrap()), vec![SNIP]);
         assert_eq!(engine.search("electricity").unwrap().len(), 1);
+    }
+
+    // ---- games: detection, pausing and sessions ----
+
+    fn game_win(at: i64, exe: &str, pid: u32, fullscreen: bool) -> WindowEvent {
+        let mut event = win(at, exe, "Arena", "Arena");
+        event.pid = pid;
+        event.fullscreen = fullscreen;
+        event
+    }
+
+    fn live_reading_snip() -> Live {
+        Live::new(FakeOcr::new(&["en-US"]).reads(SNIP, "en-US", 0, "match report"))
+    }
+
+    fn ended(id: i64, screenshots: usize) -> Outcome {
+        Outcome::GameSessionEnded { id, screenshots }
+    }
+
+    #[test]
+    fn no_ocr_runs_while_in_game_and_it_resumes_after() {
+        let live = live_reading_snip();
+        live.engine
+            .window_changed(game_win(BASE - 5000, "arena.exe", 42, true));
+        assert!(live.engine.status().in_game);
+
+        live.disk.put_ms(SNIP, 4000, BASE);
+        live.engine.file_changed(Path::new(SNIP)).unwrap();
+        live.run_for(5000);
+        assert_eq!(live.ocr_calls(), 0);
+        assert_eq!(live.engine.next_due(), None);
+
+        live.engine
+            .window_changed(game_win(BASE + 6000, "chrome.exe", 7, false));
+        assert!(!live.engine.status().in_game);
+        live.run_for(2000);
+        assert_eq!(live.ocr_calls(), 1);
+    }
+
+    #[test]
+    fn a_screenshot_taken_in_game_is_found_by_its_app_now_and_by_its_text_later() {
+        let live = live_reading_snip();
+        live.engine
+            .window_changed(game_win(BASE - 5000, "arena.exe", 42, true));
+        live.disk.put_ms(SNIP, 4000, BASE);
+        live.engine.file_changed(Path::new(SNIP)).unwrap();
+        live.run_for(5000);
+
+        let hit = only_hit(&live, "arena");
+        assert_eq!(hit.path, PathBuf::from(SNIP));
+        assert_eq!((hit.snippet, hit.highlights), (None, vec![]));
+        assert_eq!(paths(&live.engine.search("").unwrap()), vec![SNIP]);
+        assert!(live.engine.search("report").unwrap().is_empty());
+
+        live.engine
+            .window_changed(game_win(BASE + 6000, "chrome.exe", 7, false));
+        live.run_for(2000);
+
+        let hit = only_hit(&live, "report");
+        assert_eq!(hit.snippet.as_deref(), Some("match report"));
+        assert_eq!(hit.app.as_deref(), Some("Arena"));
+        assert_eq!(live.engine.search("arena").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_image_server_can_serve_a_screenshot_still_waiting_for_its_text() {
+        let dir = TempDir::new("lakta-engine-game");
+        let db = dir.join("lakta.db");
+        let disk = FakeDisk::default();
+        disk.put_ms(SNIP, 4000, BASE);
+        let clock = StepClock(Rc::new(Cell::new(BASE)));
+        let engine = Engine::open(&db, FakeOcr::new(&["en-US"]), clock.clone())
+            .unwrap()
+            .with_probe(disk);
+        engine.window_changed(game_win(BASE - 5000, "arena.exe", 42, true));
+        engine.file_changed(Path::new(SNIP)).unwrap();
+        engine.process_due().unwrap();
+
+        let searcher = Searcher::open(&db, fixed_clock()).unwrap();
+        let hits = searcher.recent(10).unwrap();
+        assert_eq!(paths(&hits), vec![SNIP]);
+        let shot = searcher.screenshot(hits[0].id).unwrap().unwrap();
+        assert_eq!(shot.path, PathBuf::from(SNIP));
+    }
+
+    #[test]
+    fn a_session_ends_when_its_process_is_gone_with_its_screenshots_linked() {
+        let live = live_reading_snip();
+        live.engine
+            .window_changed(game_win(BASE - 5000, "arena.exe", 42, true));
+        live.disk.put_ms(SNIP, 4000, BASE);
+        live.engine.file_changed(Path::new(SNIP)).unwrap();
+        live.run_for(1000);
+        assert_eq!(live.engine.open_session_pids().unwrap(), vec![42]);
+
+        assert_eq!(live.engine.processes_alive(&[42, 5]).unwrap(), vec![]);
+        assert_eq!(
+            live.engine.processes_alive(&[5]).unwrap(),
+            vec![ended(1, 1)]
+        );
+        assert!(live.engine.open_session_pids().unwrap().is_empty());
+        assert_eq!(live.engine.processes_alive(&[]).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn a_session_without_screenshots_is_not_reported() {
+        let live = live_blank();
+        live.engine
+            .window_changed(game_win(BASE - 5000, "arena.exe", 42, true));
+
+        assert_eq!(live.engine.processes_alive(&[]).unwrap(), vec![]);
+        assert!(live.engine.open_session_pids().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_fullscreen_browser_or_video_player_is_not_a_game() {
+        for exe in [
+            "chrome.exe",
+            "MSEDGE.EXE",
+            "vlc.exe",
+            "Microsoft.Media.Player.exe",
+            "POWERPNT.EXE",
+        ] {
+            let live = live_blank();
+            live.engine
+                .window_changed(game_win(BASE - 5000, exe, 42, true));
+
+            assert!(!live.engine.status().in_game, "{exe}");
+            assert!(live.engine.open_session_pids().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_window_that_does_not_cover_its_monitor_is_not_a_game() {
+        let live = live_blank();
+        live.engine
+            .window_changed(game_win(BASE - 5000, "arena.exe", 42, false));
+
+        assert!(!live.engine.status().in_game);
+    }
+
+    #[test]
+    fn a_user_override_wins_both_ways() {
+        let live = live_blank();
+        live.engine.set_game_overrides(
+            [
+                ("Chrome.exe".to_owned(), true),
+                ("arena.exe".to_owned(), false),
+            ]
+            .into(),
+        );
+
+        live.engine
+            .window_changed(game_win(BASE - 5000, "chrome.exe", 7, false));
+        assert!(live.engine.status().in_game);
+
+        live.engine
+            .window_changed(game_win(BASE - 4000, "ARENA.exe", 42, true));
+        assert!(!live.engine.status().in_game);
+        assert_eq!(live.engine.open_session_pids().unwrap(), vec![7]);
+    }
+
+    #[test]
+    fn alt_tabbing_out_of_a_game_and_back_reuses_its_session() {
+        let live = live_reading_snip();
+        live.engine
+            .window_changed(game_win(BASE - 5000, "arena.exe", 42, true));
+        live.engine
+            .window_changed(game_win(BASE - 4000, "chat.exe", 7, false));
+        assert!(!live.engine.status().in_game);
+        live.engine
+            .window_changed(game_win(BASE - 3000, "arena.exe", 42, true));
+        assert!(live.engine.status().in_game);
+        assert_eq!(live.engine.open_session_pids().unwrap(), vec![42]);
+
+        live.disk.put_ms(SNIP, 4000, BASE);
+        live.engine.file_changed(Path::new(SNIP)).unwrap();
+        live.run_for(1000);
+
+        // A relaunch is a new process, so a new session.
+        live.engine
+            .window_changed(game_win(BASE + 1000, "arena.exe", 43, true));
+        assert_eq!(live.engine.open_session_pids().unwrap(), vec![42, 43]);
+        assert_eq!(
+            live.engine.processes_alive(&[43]).unwrap(),
+            vec![ended(1, 1)]
+        );
+    }
+
+    #[test]
+    fn the_snipping_overlay_does_not_take_the_player_out_of_the_game() {
+        let live = live_blank();
+        live.engine
+            .window_changed(game_win(BASE - 5000, "arena.exe", 42, true));
+        live.engine
+            .window_changed(game_win(BASE - 4000, "ScreenClippingHost.exe", 9, false));
+
+        assert!(live.engine.status().in_game);
+    }
+
+    /// Version 6: the app clue columns, before game sessions.
+    const SCHEMA_V6: &str = "
+        CREATE TABLE screenshot (
+            id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            text TEXT NOT NULL, words TEXT NOT NULL, width INTEGER NOT NULL,
+            height INTEGER NOT NULL, captured_at INTEGER NOT NULL,
+            size INTEGER NOT NULL DEFAULT 0, modified INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'indexed'
+                CHECK (status IN ('pending', 'indexed', 'failed', 'skipped_cloud')),
+            content_hash TEXT, app TEXT, app_exe TEXT, title TEXT);
+        CREATE VIRTUAL TABLE search_index
+            USING fts5(name, folder, body, app, title, tags, tokenize = 'trigram');
+        CREATE VIRTUAL TABLE search_words
+            USING fts5(name, folder, body, app, title, tags, tokenize = 'unicode61');
+        INSERT INTO screenshot (id, path, text, words, width, height, captured_at, app, app_exe)
+            VALUES (1, 'C:\\Shots\\old.png', 'electricity invoice', '[]', 10, 10, 1000,
+                    'Arena', 'arena.exe');
+        INSERT INTO search_index (rowid, name, folder, body, app, title, tags)
+            VALUES (1, 'old.png', 'shots', 'electricity invoice', 'arena', '', '');
+        INSERT INTO search_words (rowid, name, folder, body, app, title, tags)
+            VALUES (1, 'old.png', 'shots', 'electricity invoice', 'arena', '', '');
+        PRAGMA user_version = 6;";
+
+    #[test]
+    fn a_version_6_index_is_migrated_in_place_and_keeps_its_rows() {
+        let dir = TempDir::new("lakta-engine-v6");
+        let db = dir.join("lakta.db");
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch(SCHEMA_V6)
+            .unwrap();
+
+        let engine = Engine::open(&db, FakeOcr::new(&["en-US"]), fixed_clock()).unwrap();
+
+        let hits = engine.search("electricity").unwrap();
+        assert_eq!(paths(&hits), vec![r"C:\Shots\old.png"]);
+        assert_eq!(hits[0].app.as_deref(), Some("Arena"));
+        // Sessions work on the migrated index.
+        engine.window_changed(game_win(BASE, "arena.exe", 42, true));
+        assert_eq!(engine.open_session_pids().unwrap(), vec![42]);
+        drop(engine);
+        let engine = Engine::open(&db, FakeOcr::new(&["en-US"]), fixed_clock()).unwrap();
+        assert_eq!(engine.open_session_pids().unwrap(), vec![42]);
     }
 }
