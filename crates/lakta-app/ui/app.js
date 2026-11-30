@@ -521,10 +521,11 @@ function renderStatus() {
   const { state, done, total } = status;
   ui.status.replaceChildren();
   ui.progress.hidden = state === "idle";
-  ui.progress.classList.toggle("paused", state === "paused");
+  ui.progress.classList.toggle("paused", state === "paused" || state === "game");
   if (state === "idle") return;
   const values = { done: formatNumber(done), total: formatNumber(total) };
-  ui.status.append(el("span", { text: t(state === "paused" ? "status.paused" : "status.reading", values) }));
+  const text = { paused: "status.paused", game: "status.game" }[state] ?? "status.reading";
+  ui.status.append(el("span", { text: t(text, values) }));
   if (state === "paused") {
     const resume = el("button", { class: "text-button", type: "button", text: t("status.resume") });
     resume.addEventListener("click", () => {

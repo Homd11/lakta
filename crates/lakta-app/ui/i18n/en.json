@@ -4,6 +4,7 @@
   "results.label": "Screenshots",
   "status.reading": "Reading {done} of {total}",
   "status.paused": "Paused at {done} of {total}",
+  "status.game": "Paused while you play",
   "status.resume": "Resume",
   "count.recent": "Recent screenshots",
   "count.matches": {

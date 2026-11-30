@@ -4,6 +4,7 @@
   "results.label": "لقطات الشاشة",
   "status.reading": "جارٍ قراءة {done} من {total}",
   "status.paused": "متوقف عند {done} من {total}",
+  "status.game": "متوقف أثناء اللعب",
   "status.resume": "استئناف",
   "count.recent": "أحدث اللقطات",
   "count.matches": {

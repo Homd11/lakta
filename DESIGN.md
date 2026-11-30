@@ -200,6 +200,10 @@ dimming or overlay: every tile shows its screenshot as it is.
 **Search row states.**
 - Indexing: `Reading 412 of 5,885` and a 2px `--ink` bar under the row.
 - Paused: `Paused at 412 of 5,885` and a `Resume` text button.
+- In a game: `Paused while you play`, with the bar in `--pencil` and no button.
+  Reading picks up on its own once the game is no longer in front. New
+  screenshots still show at once, found by app and file name until their text
+  is read.
 - Idle: nothing. The count lives in the footer.
 
 **Notices.** These sit at the top of the results well: a full 1px border, an
