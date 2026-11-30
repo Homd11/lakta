@@ -4,11 +4,13 @@
 //! decisions live in `lakta-core`. Everything here is Windows-only.
 #![cfg(windows)]
 
+pub mod clipboard;
 mod com;
 pub mod files;
 pub mod folders;
 pub mod hotkey;
 pub mod ocr;
+pub mod shell;
 pub mod system;
 pub mod thumbnail;
 pub mod watcher;
@@ -27,6 +29,12 @@ pub enum Error {
     Watch(String),
     #[error("file error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("{0} is not there any more")]
+    Missing(std::path::PathBuf),
+    #[error("another app is using the clipboard")]
+    ClipboardBusy,
+    #[error("shell error: {0}")]
+    Shell(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
