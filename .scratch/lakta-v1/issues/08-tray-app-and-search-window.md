@@ -16,15 +16,15 @@
 
 **Blocked by:** 03, 05
 
-**Status:** ready-for-agent
+**Status:** done (2026-11-30)
 
-- [ ] `Win+Shift+F` opens a focused search box in under 100 ms (after the first open).
-- [ ] Typing shows matching thumbnails right away. Arabic snippets show correctly, joined and right to left.
-- [ ] The UI follows the Windows display language (English or Arabic) and has no hard-coded strings.
-- [ ] If the hotkey can't be registered, a tray notice appears.
-- [ ] The tray menu works.
-- [ ] The Windows 10 notice shows on first run there. Tested with a faked OS version if no Windows 10 machine is available.
-- [ ] No network requests at all, confirmed with the CSP and in DevTools.
+- [x] `Win+Shift+F` opens a focused search box in under 100 ms (after the first open). Measured live from another focused app: 23 ms (first open 382 ms, when the window is created).
+- [x] Typing shows matching thumbnails right away. Arabic snippets show correctly, joined and right to left. Search takes about 1–28 ms on a 5,886-screenshot index. Arabic was checked in the rendered window; the preview shows the whole OCR text with matches marked.
+- [x] The UI follows the Windows display language (English or Arabic) and has no hard-coded strings. The strings live in `ui/i18n/*.json`, shared with the tray.
+- [x] If the hotkey can't be registered, a notice appears. There's no tray balloon: the window opens once at startup with the notice, and the tray menu offers other shortcuts that are free on this PC. Checked live by holding the shortcut from another process first.
+- [x] The tray menu works. Checked live: Search (with its shortcut), Pause indexing, Settings (disabled until ticket 15), Quit.
+- [x] The Windows 10 notice shows on first run there. Tested with `LAKTA_FAKE_WINDOWS_BUILD=19045`; dismissing it saves to `settings.json`.
+- [x] No network requests at all, confirmed with the CSP and in DevTools. The CSP allows only the app itself, IPC and `lakta.localhost`. A remote `fetch` and an https `<img>` were blocked live, and the milestone review found no remote loads.
 
 ## Notes from the ticket 04–05 reviews (prerequisites)
 
