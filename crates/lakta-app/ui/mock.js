@@ -682,7 +682,7 @@ export async function createMock(params) {
       language: lang === "ar" ? "ar-EG" : lang,
       theme: params.get("theme") ?? undefined,
       query: params.get("q") ?? "",
-      keys: ["copy", "open", "reveal", "close"],
+      keys: ["close"],
       notices: [params.has("win10") && "win10", params.has("noocr") && "noOcr"].filter(Boolean),
       folders: ["C:\\Users\\you\\Pictures\\Screenshots", "C:\\Users\\you\\Videos\\Captures"],
     }),
@@ -693,6 +693,20 @@ export async function createMock(params) {
         .slice(0, 200)
         .map(clean)
         .map((hit, index) => (index < EAGER_MARKS ? hit : { ...hit, marks: null })),
+    text: async (id, query) => {
+      const shot = library.find((item) => item.id === id);
+      if (!shot) return null;
+      const terms = fold(query).split(/\s+/).filter(Boolean);
+      const highlights = [];
+      let offset = 0;
+      for (const line of shot.lines) {
+        for (const term of terms) {
+          for (const [start, end] of matchRanges(line, term)) highlights.push([start + offset, end + offset]);
+        }
+        offset += Array.from(line).length + 1;
+      }
+      return { text: shot.lines.join("\n"), highlights: highlights.sort((a, b) => a[0] - b[0]) };
+    },
     marks: async (query, ids) =>
       search(library, query)
         .filter((hit) => ids.includes(hit.id))

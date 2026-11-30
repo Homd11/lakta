@@ -47,6 +47,7 @@ fn main() {
             commands::recent,
             commands::search,
             commands::marks,
+            commands::text,
             commands::resume_indexing,
             commands::dismiss_notice,
             commands::open_language_settings,

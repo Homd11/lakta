@@ -10,6 +10,8 @@
 //   search(query) -> Hit[]       best match first, at most 200
 //   marks(query, ids) -> [{ id, marks }]   word boxes for hits that came back
 //                                          with marks: null
+//   text(id, query) -> { text, highlights } | null   a screenshot's whole OCR
+//                                          text, every match as character ranges
 //
 //   Hit = { id, path, name, folder, width, height,
 //           capturedAt,          Unix seconds
@@ -33,6 +35,7 @@ function tauriApi(tauri) {
     recent: () => invoke("recent"),
     search: (query) => invoke("search", { query }),
     marks: (query, ids) => invoke("marks", { query, ids }),
+    text: (id, query) => invoke("text", { id, query }),
     resume: () => invoke("resume_indexing"),
     dismissNotice: (id) => invoke("dismiss_notice", { id }),
     openLanguageSettings: () => invoke("open_language_settings"),

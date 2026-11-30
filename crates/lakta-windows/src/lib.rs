@@ -12,6 +12,7 @@ pub mod ocr;
 pub mod system;
 pub mod thumbnail;
 pub mod watcher;
+pub mod window_frame;
 
 /// Errors from Windows adapters.
 #[derive(Debug, thiserror::Error)]

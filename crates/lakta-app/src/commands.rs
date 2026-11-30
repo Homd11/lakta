@@ -127,6 +127,29 @@ fn to_dtos(searcher: &lakta_core::engine::Searcher, hits: Vec<Hit>) -> Result<Ve
         .collect()
 }
 
+/// The reply to `text()`: a screenshot's whole OCR text and where the query
+/// matches in it, as character ranges.
+#[derive(Debug, Serialize)]
+pub struct TextDto {
+    text: String,
+    highlights: Vec<(usize, usize)>,
+}
+
+#[tauri::command]
+pub async fn text(
+    state: State<'_, AppState>,
+    id: i64,
+    query: String,
+) -> Result<Option<TextDto>, String> {
+    let found = lock(&state.searcher)
+        .text(id, &query)
+        .map_err(|error| error.to_string())?;
+    Ok(found.map(|marked| TextDto {
+        text: marked.text,
+        highlights: marked.highlights,
+    }))
+}
+
 #[tauri::command]
 pub async fn marks(
     state: State<'_, AppState>,

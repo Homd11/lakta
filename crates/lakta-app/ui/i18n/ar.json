@@ -21,7 +21,7 @@
   "when.yesterday": "أمس، {time}",
   "when.date": "{date}، {time}",
   "tile.label": "{name}، {when}",
-  "keys.copy": "نسخ",
+  "keys.copy": "نسخ الصورة",
   "keys.open": "فتح",
   "keys.reveal": "إظهار في المجلد",
   "keys.close": "إغلاق",
@@ -49,5 +49,8 @@
   "tray.resume": "استئناف الفهرسة",
   "tray.shortcut": "الاختصار",
   "tray.settings": "الإعدادات",
-  "tray.quit": "إنهاء"
+  "tray.quit": "إنهاء",
+  "keys.copyText": "نسخ النص",
+  "keys.soon": "قريبًا في التحديث القادم",
+  "preview.noText": "لم يُعثر على نص في هذه اللقطة."
 }

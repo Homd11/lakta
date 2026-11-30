@@ -8,7 +8,8 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params_from_iter};
 
 use super::{
-    Boundary, Clock, Hit, MAX_RESULTS, Result, is_word_start_term, matching_line, occurrences, rank,
+    Boundary, Clock, Hit, MAX_RESULTS, Result, is_word_start_term, matching_line, occurrences,
+    rank, text_highlights,
 };
 use crate::normalize::normalize;
 use crate::ocr_merge::Word;
@@ -20,6 +21,14 @@ pub(super) const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 /// How many hits of a search come with their word marks already; the rest
 /// are fetched with `Searcher::marks` when they scroll into view.
 const INLINE_MARKS: usize = 40;
+
+/// A screenshot's whole OCR text and where a query matches in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkedText {
+    pub text: String,
+    /// Character ranges (start inclusive, end exclusive) in `text`.
+    pub highlights: Vec<(usize, usize)>,
+}
 
 /// An indexed screenshot's file and size.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +77,24 @@ impl Searcher {
     /// left out.
     pub fn marks(&self, text: &str, ids: &[i64]) -> Result<Vec<(i64, Vec<[f32; 4]>)>> {
         marks(&self.db, &*self.clock, text, ids)
+    }
+
+    /// An indexed screenshot's whole OCR text, with every match of `query`
+    /// as character ranges, for the preview. `None` when it isn't indexed.
+    pub fn text(&self, id: i64, query: &str) -> Result<Option<MarkedText>> {
+        let text: Option<String> = self
+            .db
+            .query_row(
+                "SELECT text FROM screenshot WHERE id = ?1 AND status = 'indexed'",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let query = parse(query, self.clock.now(), |t| self.clock.utc_offset_at(t));
+        Ok(text.map(|text| MarkedText {
+            highlights: text_highlights(&text, &query),
+            text,
+        }))
     }
 
     /// The file behind an indexed screenshot, or `None`: the app serves only

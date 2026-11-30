@@ -3,14 +3,15 @@
 import { connect } from "./api.js";
 import { loadStrings, t, formatNumber, dayHeading, daysAgo, whenText, shortWhen } from "./i18n.js";
 
-const ROW_HEIGHT = 120;
-const GAP = 8;
-// Tiles keep the screenshot's shape between these aspect ratios; anything
-// taller or wider is cropped around the matched word.
+const ROW_HEIGHT = 100;
+const GAP = 10; // matches .row gap in styles.css
+// Tiles keep the screenshot's shape between these aspect ratios. A wider
+// image sits whole on the card; a taller one (a scrolling screenshot) is
+// cropped around the matched word.
 const MIN_ASPECT = 0.6;
-const MAX_ASPECT = 2.4;
+const MAX_ASPECT = 2.0;
 const MAX_RESULTS = 200;
-const PREVIEW_MAX_HEIGHT = 300;
+const PREVIEW_MAX_HEIGHT = 260;
 const FIRST_BATCH = 30; // tiles drawn before the first paint
 const TYPING_PAUSE_MS = 60;
 
@@ -120,20 +121,25 @@ function focusPoint(hit) {
 }
 
 /**
- * The image filling a `boxWidth` x `boxHeight` box, cropped around the
- * matched word when its shape differs, with every matched word marked.
- * Marks use the same scale and offset as the image, so they stay on target.
+ * The image in a `boxWidth` x `boxHeight` box with every matched word
+ * marked. Ordinary screenshots show whole (never cut at the sides); only
+ * tall scrolling ones fill the box, cropped around the matched word or their
+ * top. Marks use the same scale and offset as the image, so they stay on
+ * target.
  */
-function shot(hit, boxWidth, boxHeight, source) {
-  const scale = Math.max(boxWidth / hit.width, boxHeight / hit.height);
+function shot(hit, boxWidth, boxHeight, source, loading = "lazy") {
+  const tall = hit.width / hit.height < MIN_ASPECT;
+  const fill = tall ? Math.max : Math.min;
+  const scale = fill(boxWidth / hit.width, boxHeight / hit.height);
   const width = hit.width * scale;
   const height = hit.height * scale;
   const focus = focusPoint(hit);
-  const left = clamp(boxWidth / 2 - focus.x * width, boxWidth - width, 0);
-  const top = clamp(boxHeight / 2 - focus.y * height, boxHeight - height, 0);
+  // Centred when the image is smaller than the box; around the focus when larger.
+  const left = width <= boxWidth ? (boxWidth - width) / 2 : clamp(boxWidth / 2 - focus.x * width, boxWidth - width, 0);
+  const top = height <= boxHeight ? (boxHeight - height) / 2 : clamp(boxHeight / 2 - focus.y * height, boxHeight - height, 0);
 
   const node = el("div", { class: "shot" });
-  const img = el("img", { alt: "", decoding: "async", loading: "lazy", draggable: false, src: source });
+  const img = el("img", { alt: "", decoding: "async", loading, draggable: false, src: source });
   Object.assign(img.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
   node.append(img);
   for (const [x, y, w, h] of hit.marks ?? []) {
@@ -349,17 +355,39 @@ function onKeyDown(event) {
 
 // ---- Preview ----
 
-function snippetNode(hit) {
-  const node = el("p", { class: "snippet", dir: "auto" });
-  const chars = Array.from(hit.snippet);
+/** Fills `node` with `text`, the character ranges in `highlights` marked. */
+function fillHighlighted(node, text, highlights) {
+  const chars = Array.from(text);
   let at = 0;
-  for (const [start, end] of hit.highlights ?? []) {
+  for (const [start, end] of highlights ?? []) {
     if (start > at) node.append(chars.slice(at, start).join(""));
     node.append(el("mark", { text: chars.slice(start, end).join("") }));
     at = end;
   }
   if (at < chars.length) node.append(chars.slice(at).join(""));
-  return node;
+}
+
+/** The last folder of a path: "Screenshots" for C:\Users\…\Screenshots. */
+function shortFolder(path) {
+  return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+}
+
+let textSeq = 0;
+
+/** Loads the selected screenshot's whole OCR text into `node`, opened at the first match. */
+async function loadText(hit, node) {
+  const seq = ++textSeq;
+  const found = await api.text(hit.id, shownQuery);
+  if (seq !== textSeq) return; // another screenshot was selected meanwhile
+  const text = found?.text.trim() ? found.text : "";
+  if (!text) {
+    node.classList.add("empty-text");
+    node.textContent = t("preview.noText");
+    return;
+  }
+  fillHighlighted(node, text, found.highlights);
+  const first = node.querySelector("mark");
+  if (first) node.scrollTop = Math.max(0, first.offsetTop - node.offsetTop - node.clientHeight / 3);
 }
 
 function renderPreview() {
@@ -382,23 +410,21 @@ function renderPreview() {
   const frame = el("div", { class: "preview-frame" });
   frame.style.width = `${width}px`;
   frame.style.height = `${height}px`;
-  const { node: image, img } = shot(hit, width, height, hit.image);
-  img.loading = "eager";
+  const { node: image, img } = shot(hit, width, height, hit.image, "eager");
   img.addEventListener("error", () => {
     frame.replaceChildren(el("p", { class: "missing-name", text: t("preview.missing") }));
   });
   frame.append(image);
 
-  const parts = [frame];
-  if (hit.snippet) parts.push(snippetNode(hit));
-  parts.push(
-    el("dl", { class: "meta" }, [
-      el("dd", { class: "when", text: whenText(hit.capturedAt) }),
-      el("dd", { class: "name" }, [el("bdi", { text: hit.name })]),
-      el("dd", { class: "folder" }, [el("bdi", { text: hit.folder })]),
-    ]),
-  );
-  ui.preview.replaceChildren(...parts);
+  const meta = el("div", { class: "meta" }, [
+    el("p", { class: "name", title: hit.name }, [el("bdi", { text: hit.name })]),
+    el("p", { class: "when", text: whenText(hit.capturedAt) }),
+    // The short folder name; the full path is in the tooltip.
+    el("p", { class: "folder", title: hit.path }, [el("bdi", { text: shortFolder(hit.folder) })]),
+  ]);
+  const text = el("p", { class: "ocr-text", dir: "auto" });
+  ui.preview.replaceChildren(frame, meta, text);
+  loadText(hit, text);
 }
 
 // ---- Status, count, notices, empty states ----
@@ -484,12 +510,25 @@ function renderNotices() {
   ui.notices.replaceChildren(...ids.map(notice));
 }
 
+/** The footer's keys. `info.keys` lists the ones that work; the rest arrive
+ * with the next update, so they show faded, with a tooltip saying so. */
 function renderKeys() {
-  const labels = { copy: "Enter", open: "Ctrl+Enter", reveal: "Alt+Enter", close: "Esc" };
+  const footer = [
+    ["copy", "Enter"],
+    ["copyText", "Ctrl+Shift+C"],
+    ["open", "Ctrl+Enter"],
+    ["close", "Esc"],
+  ];
   ui.keys.replaceChildren(
-    ...info.keys.map((key) =>
-      el("li", { "data-key": key }, [el("kbd", { text: labels[key] }), el("span", { text: t(`keys.${key}`) })]),
-    ),
+    ...footer.map(([key, keys]) => {
+      const works = info.keys.includes(key);
+      const item = el("li", { "data-key": key, class: works ? "" : "soon" }, [
+        el("kbd", { text: keys }),
+        el("span", { text: t(`keys.${key}`) }),
+      ]);
+      if (!works) item.title = t("keys.soon");
+      return item;
+    }),
   );
 }
 

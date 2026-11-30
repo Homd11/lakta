@@ -12,8 +12,8 @@ use crate::placement::{Rect, monitor_under, window_position};
 use crate::state::{AppState, lock};
 
 const LABEL: &str = "main";
-const WIDTH: f64 = 880.0;
-const HEIGHT: f64 = 560.0;
+const WIDTH: f64 = 960.0;
+const HEIGHT: f64 = 600.0;
 
 /// Focus changes this soon after showing are the window taking the
 /// foreground, not the user clicking elsewhere.
@@ -100,6 +100,10 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         builder = builder.data_directory(dir);
     }
     let window = builder.build()?;
+    // Without a title bar Windows 11 leaves the corners square.
+    if let Ok(hwnd) = window.hwnd() {
+        lakta_windows::window_frame::round_corners(hwnd.0 as isize);
+    }
 
     let handle = app.clone();
     window.on_window_event(move |event| {

@@ -17,7 +17,7 @@
   "when.yesterday": "Yesterday at {time}",
   "when.date": "{date} at {time}",
   "tile.label": "{name}, {when}",
-  "keys.copy": "Copy",
+  "keys.copy": "Copy image",
   "keys.open": "Open",
   "keys.reveal": "Show in folder",
   "keys.close": "Close",
@@ -45,5 +45,8 @@
   "tray.resume": "Resume indexing",
   "tray.shortcut": "Shortcut",
   "tray.settings": "Settings",
-  "tray.quit": "Quit"
+  "tray.quit": "Quit",
+  "keys.copyText": "Copy text",
+  "keys.soon": "Coming in the next update",
+  "preview.noText": "No text was found in this screenshot."
 }

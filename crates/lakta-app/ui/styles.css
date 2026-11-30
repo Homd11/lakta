@@ -2,8 +2,10 @@
 
 :root {
   color-scheme: light;
-  --sheet: #FBFBFC;
-  --canvas: #EDEFF2;
+  /* Three surfaces, lightest on top: the search row, the panes, the results well. */
+  --raised: #FFFFFF;
+  --sheet: #F7F8FA;
+  --canvas: #ECEEF2;
   --graphite: #1B1F27;
   --pencil: #5B6371;
   --line: #D9DCE2;
@@ -13,14 +15,15 @@
   /* The marker over an image: translucent, with a hairline edge. */
   --mark-fill: rgb(255 214 10 / 0.55);
   --mark-edge: rgb(170 128 0 / 0.75);
-  --loading: #E3E6EA;
-  --edge: rgb(27 31 39 / 0.14);
+  /* The card behind a thumbnail: shows around images of unusual shape. */
+  --card: #E1E4E9;
+  --edge: rgb(27 31 39 / 0.16);
 
   --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --icons: "Segoe Fluent Icons", "Segoe MDL2 Assets";
 
-  --query-size: 20px;
-  --query-line: 28px;
+  --query-size: 18px;
+  --query-line: 26px;
   --body-size: 14px;
   --body-line: 20px;
   --meta-size: 13px;
@@ -31,23 +34,24 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --sheet: #24272E;
+  --raised: #2B2E36;
+  --sheet: #23262D;
   --canvas: #1A1C21;
   --graphite: #E6E8EC;
   --pencil: #A0A7B3;
-  --line: #383C46;
+  --line: #373B45;
   --ink: #8CA8FF;
   --marker: #F2D33C;
   --on-marker: #17191E;
   --mark-fill: rgb(242 211 60 / 0.5);
   --mark-edge: rgb(255 226 90 / 0.9);
-  --loading: #2B2E36;
-  --edge: rgb(230 232 236 / 0.16);
+  --card: #262930;
+  --edge: rgb(230 232 236 / 0.14);
 }
 
 /* Arabic letters read smaller at the same size and need taller lines. */
 :root:lang(ar) {
-  --query-line: 32px;
+  --query-line: 30px;
   --body-size: 15px;
   --body-line: 24px;
   --meta-size: 14px;
@@ -84,7 +88,6 @@ body {
   font-style: normal;
   font-weight: normal;
   line-height: 1;
-  speak: never;
 }
 
 .visually-hidden {
@@ -100,7 +103,7 @@ body {
 
 .window {
   display: grid;
-  grid-template-rows: 56px minmax(0, 1fr) 36px;
+  grid-template-rows: 52px minmax(0, 1fr) 34px;
   height: 100vh;
 }
 
@@ -108,15 +111,19 @@ body {
 
 .search-row {
   position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding-inline: 20px 16px;
+  gap: 10px;
+  padding-inline: 16px 14px;
   border-block-end: 1px solid var(--line);
+  background: var(--raised);
+  /* The top surface casts a faint shadow onto the panes below it. */
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.06);
 }
 
 .search-icon {
-  font-size: 18px;
+  font-size: 16px;
   color: var(--pencil);
   pointer-events: none;
 }
@@ -183,7 +190,7 @@ body {
 
 .body {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
+  grid-template-columns: minmax(0, 3fr) minmax(300px, 2fr);
   min-height: 0;
 }
 
@@ -201,39 +208,42 @@ body {
   scrollbar-gutter: stable;
   scrollbar-width: thin;
   scrollbar-color: var(--line) var(--canvas);
-  padding-block: 16px;
-  padding-inline: 16px 12px;
+  padding-block: 12px;
+  padding-inline: 12px 8px;
   background: var(--canvas);
 }
 
 /* ---- Results ---- */
 
 .day {
-  margin: 0 0 8px;
+  margin: 0 0 6px;
+  padding-inline-start: 2px;
   color: var(--pencil);
-  font-size: var(--meta-size);
-  line-height: var(--meta-line);
+  font-size: var(--key-size);
+  line-height: var(--key-line);
   font-weight: 600;
 }
 
-.group + .group .day { margin-block-start: 20px; }
+:root:lang(ar) .day { font-size: 13px; line-height: 18px; }
+
+.group + .group .day { margin-block-start: 14px; }
 
 .row {
   display: flex;
-  gap: 8px;
-  margin-block-end: 8px;
+  gap: 10px;
+  margin-block-end: 10px;
 }
 
 .tile {
   position: relative;
   flex: none;
   border-radius: 6px;
-  background: var(--loading);
+  background: var(--card);
   overflow: hidden;
 }
 
-/* The edge is drawn over the image, so a dark screenshot keeps its outline
-   in dark mode and a white one keeps it in light mode. */
+/* A crisp edge drawn over the image, so dark screenshots keep their outline
+   in dark mode and white ones in light mode. */
 .tile::after,
 .preview-frame::after {
   content: "";
@@ -248,10 +258,11 @@ body {
 
 .tile[aria-selected="true"] {
   outline: 2px solid var(--ink);
-  outline-offset: 2px;
+  outline-offset: 3px;
 }
 
-/* The image fills its box; app.js crops it around the matched word. */
+/* app.js sizes and places the image: whole for ordinary screenshots,
+   cropped around the match for tall scrolling ones. */
 .shot {
   position: absolute;
   inset: 0;
@@ -264,9 +275,6 @@ body {
   -webkit-user-drag: none;
 }
 
-/* White screenshots glare in a dark window; dim them a little until chosen. */
-:root[data-theme="dark"] .tile:not([aria-selected="true"]) img { filter: brightness(0.9); }
-
 .tile-time {
   position: absolute;
   inset-block-end: 6px;
@@ -274,7 +282,7 @@ body {
   padding: 1px 6px;
   border: 1px solid var(--line);
   border-radius: 4px;
-  background: var(--sheet);
+  background: var(--raised);
   color: var(--graphite);
   font-size: var(--key-size);
   line-height: var(--key-line);
@@ -315,11 +323,11 @@ body {
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: start;
   gap: 2px 12px;
-  margin-block-end: 16px;
+  margin-block-end: 12px;
   padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--sheet);
+  background: var(--raised);
 }
 
 .notice .icon {
@@ -343,14 +351,14 @@ body {
   padding-inline: 12px;
   border: 1px solid var(--line);
   border-radius: 4px;
-  background: var(--sheet);
+  background: var(--raised);
   color: var(--graphite);
   font: inherit;
   white-space: nowrap;
   cursor: pointer;
 }
 
-.button:hover { background: var(--canvas); }
+.button:hover { background: var(--sheet); }
 .button:active { color: var(--pencil); }
 
 /* ---- Empty states ---- */
@@ -377,18 +385,17 @@ body {
   color: var(--graphite);
 }
 
-/* ---- Preview pane ---- */
+/* ---- Preview pane: the picture, what and when, then all its text ---- */
 
 .preview {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   min-height: 0;
-  overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--line) var(--sheet);
+  overflow: hidden;
   padding: 16px;
   border-inline-start: 1px solid var(--line);
+  background: var(--sheet);
 }
 
 .preview-frame {
@@ -396,18 +403,66 @@ body {
   flex: none;
   max-width: 100%;
   margin-inline: auto;
-  border-radius: 6px;
-  background: var(--loading);
+  border-radius: 8px;
+  background: var(--card);
   overflow: hidden;
 }
 
-.snippet {
+.meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.name {
   margin: 0;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.when,
+.folder {
+  margin: 0;
+  color: var(--pencil);
+  font-size: var(--meta-size);
+  line-height: var(--meta-line);
+}
+
+.folder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The screenshot's whole OCR text: fills what's left of the pane and
+   scrolls on its own, opened at the first match. */
+.ocr-text {
+  flex: 1 1 auto;
+  min-height: 48px;
+  margin: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) var(--canvas);
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--canvas);
+  color: var(--graphite);
+  font-size: var(--meta-size);
+  line-height: var(--meta-line);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   -webkit-user-select: text;
   user-select: text;
   cursor: text;
-  overflow-wrap: anywhere;
 }
+
+.ocr-text.empty-text { color: var(--pencil); flex-grow: 0; cursor: default; }
 
 mark {
   background: var(--marker);
@@ -417,33 +472,6 @@ mark {
   box-decoration-break: clone;
 }
 
-.meta {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin: 0;
-  -webkit-user-select: text;
-  user-select: text;
-}
-
-.meta dt { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.meta dd { margin: 0; overflow-wrap: anywhere; }
-
-.when {
-  color: var(--pencil);
-  font-size: var(--meta-size);
-  line-height: var(--meta-line);
-  margin-block-end: 4px;
-}
-
-.name { font-weight: 600; }
-
-.folder {
-  color: var(--pencil);
-  font-size: var(--meta-size);
-  line-height: var(--meta-line);
-}
-
 /* ---- Footer ---- */
 
 .footer {
@@ -451,8 +479,9 @@ mark {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding-inline: 16px;
+  padding-inline: 14px;
   border-block-start: 1px solid var(--line);
+  background: var(--sheet);
   color: var(--pencil);
   font-size: var(--key-size);
   line-height: var(--key-line);
@@ -463,7 +492,7 @@ mark {
 
 .keys {
   display: flex;
-  gap: 16px;
+  gap: 14px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -477,24 +506,28 @@ mark {
   white-space: nowrap;
 }
 
+/* Keys that arrive with the next update are shown, but faded. */
+.keys li.soon { opacity: 0.5; }
+
 kbd {
   min-width: 22px;
   padding: 0 5px;
   border: 1px solid var(--line);
+  border-block-end-width: 2px;
   border-radius: 4px;
-  background: var(--canvas);
+  background: var(--raised);
   color: var(--graphite);
   font: var(--key-size) / var(--key-line) var(--font);
   text-align: center;
 }
 
 /* Narrow windows keep the most used keys. */
-@container (width < 560px) {
-  .keys li[data-key="reveal"] { display: none; }
+@container (width < 620px) {
+  .keys li[data-key="open"] { display: none; }
 }
 
-@container (width < 440px) {
-  .keys li[data-key="open"] { display: none; }
+@container (width < 500px) {
+  .keys li[data-key="copyText"] { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -47,8 +47,10 @@ appears as decoration.
 
 | Token        | Light     | Dark      | Job                                            |
 |--------------|-----------|-----------|------------------------------------------------|
-| `--sheet`    | `#FBFBFC` | `#24272E` | Search row, preview pane, footer               |
-| `--canvas`   | `#EDEFF2` | `#1A1C21` | The results well behind the thumbnails         |
+| `--raised`   | `#FFFFFF` | `#2B2E36` | Search row (top surface), keycaps, notices     |
+| `--sheet`    | `#F7F8FA` | `#23262D` | Preview pane, footer                           |
+| `--canvas`   | `#ECEEF2` | `#1A1C21` | The results well, the OCR text block           |
+| `--card`     | `#E1E4E9` | `#262930` | Behind a thumbnail, around unusual shapes      |
 | `--graphite` | `#1B1F27` | `#E6E8EC` | Primary text                                   |
 | `--pencil`   | `#5B6371` | `#A0A7B3` | Secondary text, key hints, group headers       |
 | `--line`     | `#D9DCE2` | `#383C46` | Dividers, thumbnail edges, keycaps             |
@@ -71,11 +73,11 @@ downloaded and the window matches the rest of Windows.
 
 | Role        | Size / line | Weight | Used for                                 |
 |-------------|-------------|--------|------------------------------------------|
-| Query       | 20 / 28     | 400    | The search box, the focal point          |
-| Body        | 14 / 20     | 400    | Snippets, notices                        |
+| Query       | 18 / 26     | 400    | The search box, the focal point          |
+| Body        | 14 / 20     | 400    | Notices, empty states                    |
 | Strong      | 14 / 20     | 600    | File name in the preview, notice titles  |
-| Meta        | 13 / 18     | 400    | Dates, folders, group headers (600)      |
-| Key         | 12 / 16     | 400    | Keycaps and their labels                 |
+| Meta        | 13 / 18     | 400    | Dates, folders, the OCR text             |
+| Key         | 12 / 16     | 400    | Keycaps and labels, day headings (600)   |
 
 Arabic text is set one step larger (body 15/24, meta 14/20), since Arabic
 letters read smaller than Latin ones at the same size and need taller lines for
@@ -89,12 +91,22 @@ Sentence case everywhere. No capitals for labels, no tracking, no eyebrows.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│ ⌕  invoice│                                      Reading 412 of 5,885 │ 56px search row
+│ ⌕  invoice│                                      Reading 412 of 5,885 │ 52px search row, --raised
 ├══════════════════════════════════════════════════════════════════════┤ 2px progress (only while reading)
-│                                           │ ┌──────────────────────┐ │
-│ ▭▭▭▭  ▭▭▭▭▭▭▭  ▭▭  ▭▭▭▭▭▭                 │ │   preview image,     │ │
-│ ▭▭▭▭▭▭  ▭▭▭▭  ▭▭▭▭▭▭▭▭                    │ │   word marked        │ │
-│ ▭▭  ▭▭▭▭▭▭▭▭  ▭▭▭▭  ▭▭▭▭                  │ └──────────────────────┘ │
+│ results well, --canvas, 60%               │ preview pane, --sheet, 40% │
+│ ▭▭▭  ▭▭▭▭  ▭▭▭                            │ ┌────────────────────────┐ │
+│ ▭▭▭▭  ▭▭  ▭▭▭▭                            │ │ picture, larger than   │ │
+│ ▭▭▭  ▭▭▭  ▭▭▭▭                            │ │ any tile, word marked  │ │
+│   justified rows about 100px tall,        │ └────────────────────────┘ │
+│   3 to 4 tiles a row, whole images,       │ Screenshot 2026-11-30.png  │
+│   matches marked in yellow                │ Today at 2:32 PM           │
+│                                           │ Screenshots (path: tooltip)│
+│                                           │ ┌ all OCR text, scrolls, ┐ │
+│                                           │ │ opens at the first     │ │
+│                                           │ │ marked match           │ │
+├───────────────────────────────────────────┴──────────────────────────┤
+│ 37 matches   Enter Copy image  Ctrl+Shift+C Copy text  Ctrl+Enter Open  Esc Close │ 34px footer
+└──────────────────────┘ │
 │        justified rows, ~120px tall,       │ matched line, word in    │
 │        each thumbnail at its own shape,   │ a marker band            │
 │        matches marked in yellow           │                          │
@@ -111,29 +123,43 @@ Sentence case everywhere. No capitals for labels, no tracking, no eyebrows.
   progress text at the end.
 - **Results** fill justified rows: each thumbnail keeps its own shape, and every
   row stretches to the full width, so phone screenshots, ultrawide shots and
-  snips of one button all read correctly. Tile shapes are clamped to aspect
-  ratios 0.6 to 2.4. A screenshot outside that range is cropped, never
-  letterboxed, and the crop centres on the first matched word, so its mark is
-  always in view. With no match (the recent view), tall images show their top
-  and wide ones their middle.
-- **Preview pane**, 320px, at the trailing side: the selected screenshot larger
-  with its marks, the matched line as text, then when and where. Wide images
-  show whole; tall ones are cropped to 0.6 around the match, at most 300px
-  tall. Below 760px window width the pane folds away.
-- **Footer**: the result count at the start, key hints at the end. Hints show
-  only keys that work.
+  snips of one button all read correctly. Rows aim at 100px, so 3 to 4 tiles fit
+  a row. Tile shapes are clamped to aspect ratios 0.6 to 2.0.
+  - Ordinary and wide screenshots always show whole, never cut at the sides. A
+    shape wider than 2.0 sits centred on its `--card`.
+  - Only tall scrolling screenshots (narrower than 0.6) fill their tile,
+    cropped around the first matched word so its mark is always in view, or at
+    their top when nothing matched (the recent view).
+- **Preview pane**, about 40% of the width (at least 300px), at the trailing
+  side. It is the focal point, so its picture is always larger than any tile.
+  - The picture with its marks: wide images show whole, tall ones are cropped
+    to 0.6 around the match, at most 260px tall.
+  - The file name, the friendly time ("Today at 2:32 PM"), and the folder's
+    short name ("Screenshots"). The full path is the folder's tooltip, never
+    printed.
+  - Below them, the screenshot's whole OCR text in a `--canvas` block that
+    fills the rest of the pane and scrolls on its own. It opens at the first
+    match, with every match marked, and uses `dir="auto"`. With no text:
+    "No text was found in this screenshot."
+  - Below 760px window width the pane folds away.
+- **Footer**: the result count at the start, then the four main keys: `Enter`
+  Copy image, `Ctrl+Shift+C` Copy text, `Ctrl+Enter` Open, `Esc` Close. A key
+  that isn't wired yet (ticket 09) shows at half opacity with the tooltip
+  "Coming in the next update". Narrow windows drop Open, then Copy text.
 - **Empty box**: the most recent screenshots, grouped under day headings
   (Today, Yesterday, then dates). Day headings appear only here. Search results
   are ordered by match quality, so grouping them by day would hide the best
   match.
-- Default size 880 × 560, centred on the monitor with the mouse, in its upper
-  third. Resizable down to 600 × 400. No title bar: rounded corners and the
-  window shadow come from Windows 11 itself; the search row and footer drag the
-  window. `Esc` or a click outside the window hides it.
-- **Surfaces, not Mica.** The search row and footer sit on `--sheet` and the
-  results on the darker `--canvas`, split by 1px lines. Mica would need a
-  transparent window and page, adding repaint risk every time the hidden window
-  is shown, and Windows 10 doesn't have it.
+- Default size 960 × 600, centred on the monitor with the mouse, in its upper
+  third. Resizable down to 600 × 400. No title bar. The app asks Windows 11 for
+  rounded corners (`DWMWA_WINDOW_CORNER_PREFERENCE`); the shadow and the 1px
+  frame come from Windows. The search row and footer drag the window. `Esc` or
+  a click outside the window hides it.
+- **Layered surfaces, not Mica.** Three tones, lightest on top: the search row
+  on `--raised` with a faint shadow onto what's below, the preview pane and
+  footer on `--sheet`, and the results well on `--canvas`. 1px lines split them.
+  Mica would need a transparent window and page, adding repaint risk every time
+  the hidden window is shown, and Windows 10 doesn't have it.
 - **Placeholder** teaches the date search: "Type a word or a date, like
   “yesterday”" / "اكتب كلمة أو تاريخًا، مثل «امبارح»".
 
@@ -151,15 +177,16 @@ English because that is what the keys say.
 
 ## Components and states
 
-**Thumbnail tile.** 6px radius, no shadow. A 1px `--edge` line is drawn over
-the image (graphite at 14% in light, near-white at 16% in dark), so every
-screenshot keeps an outline on either theme. In dark mode, unselected thumbnails
-are dimmed to 90% brightness so white screenshots don't glare.
+**Thumbnail tile.** 6px radius, no shadow, on its `--card`. A crisp 1px
+`--edge` line is drawn over the image (graphite at 16% in light, near-white at
+14% in dark), so every screenshot keeps an outline on either theme. There's no
+dimming or overlay: every tile shows its screenshot as it is.
 - Hover: edge turns `--pencil`, and a small `--sheet` label with the time
   appears at the bottom start corner ("2:32 PM", "Yesterday", "28 Nov"). The
   bottom end corner stays free for the app badge (ticket 10).
-- Selected: 2px `--ink` ring, 2px outside the edge.
-- Loading: the tile's shape filled with `--loading`. No shimmer.
+- Selected: 2px `--ink` ring, 3px outside the edge, so it never touches a
+  bright image.
+- Loading: the tile's shape filled with `--card`. No shimmer.
 - Missing image (file deleted since indexing): the shape with the file name
   centred in `--pencil`.
 - Marks: one per matched word box, padded slightly past the word like a real

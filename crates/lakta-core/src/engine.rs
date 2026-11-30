@@ -17,7 +17,7 @@ mod live;
 mod search;
 
 pub use live::{FileProbe, FileStat, Job, JobResult, Next, Outcome, Status, thousands};
-pub use search::{Screenshot, Searcher};
+pub use search::{MarkedText, Screenshot, Searcher};
 
 /// What one OCR language recognized in one image.
 #[derive(Debug, Clone, PartialEq)]
@@ -395,41 +395,59 @@ fn fts_expression(terms: &[String]) -> String {
 /// The first line of `text` where the query matches, with the matches as
 /// character ranges in that (original, unnormalized) line.
 fn matching_line(text: &str, query: &Query) -> Option<(String, Vec<(usize, usize)>)> {
-    for line in text.lines() {
-        let (normalized, map) = normalize_with_map(line);
-        let chars: Vec<char> = normalized.chars().collect();
-        let mut found: Vec<(usize, usize)> = Vec::new();
-        for term in &query.long_terms {
-            let boundary = if is_word_start_term(term) {
-                Boundary::WordStart
-            } else {
-                Boundary::Anywhere
-            };
-            found.extend(occurrences(&chars, term, boundary));
-        }
-        for term in &query.short_terms {
-            found.extend(occurrences(&chars, term, Boundary::WholeWord));
-        }
-        if found.is_empty() {
-            continue;
-        }
+    text.lines().find_map(|line| {
+        let highlights = line_highlights(line, query);
+        (!highlights.is_empty()).then(|| (line.to_owned(), highlights))
+    })
+}
 
-        // Back to original character positions, merged where they overlap.
-        let mut highlights: Vec<(usize, usize)> = found
-            .into_iter()
-            .map(|(start, end)| (map[start], map[end - 1] + 1))
-            .collect();
-        highlights.sort_unstable();
-        let mut merged: Vec<(usize, usize)> = Vec::new();
-        for (start, end) in highlights {
-            match merged.last_mut() {
-                Some(last) if start <= last.1 => last.1 = last.1.max(end),
-                _ => merged.push((start, end)),
-            }
-        }
-        return Some((line.to_owned(), merged));
+/// Every match of `query` in all of `text`, as character ranges in the
+/// original text, for showing a screenshot's whole OCR text highlighted.
+fn text_highlights(text: &str, query: &Query) -> Vec<(usize, usize)> {
+    let mut highlights = Vec::new();
+    let mut offset = 0;
+    for line in text.split('\n') {
+        highlights.extend(
+            line_highlights(line, query)
+                .into_iter()
+                .map(|(start, end)| (start + offset, end + offset)),
+        );
+        offset += line.chars().count() + 1;
     }
-    None
+    highlights
+}
+
+/// Where `query` matches in one line, as character ranges in the original
+/// (unnormalized) line, merged where they overlap.
+fn line_highlights(line: &str, query: &Query) -> Vec<(usize, usize)> {
+    let (normalized, map) = normalize_with_map(line);
+    let chars: Vec<char> = normalized.chars().collect();
+    let mut found: Vec<(usize, usize)> = Vec::new();
+    for term in &query.long_terms {
+        let boundary = if is_word_start_term(term) {
+            Boundary::WordStart
+        } else {
+            Boundary::Anywhere
+        };
+        found.extend(occurrences(&chars, term, boundary));
+    }
+    for term in &query.short_terms {
+        found.extend(occurrences(&chars, term, Boundary::WholeWord));
+    }
+
+    let mut highlights: Vec<(usize, usize)> = found
+        .into_iter()
+        .map(|(start, end)| (map[start], map[end - 1] + 1))
+        .collect();
+    highlights.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in highlights {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    merged
 }
 
 /// Where a term has to sit in a word to count as a match.
@@ -479,6 +497,37 @@ mod tests {
 
     use super::*;
     use crate::ocr_merge::Rect;
+    use crate::query::parse;
+
+    #[test]
+    fn the_whole_text_is_highlighted_line_after_line() {
+        let query = parse("invoice", 0, |_| 0);
+        let text = "first line\nan invoice here\nInvoice again";
+
+        let highlights = text_highlights(text, &query);
+
+        let chars: Vec<char> = text.chars().collect();
+        let marked: Vec<String> = highlights
+            .iter()
+            .map(|&(start, end)| chars[start..end].iter().collect())
+            .collect();
+        assert_eq!(marked, ["invoice", "Invoice"]);
+    }
+
+    #[test]
+    fn whole_text_highlights_count_arabic_characters_not_bytes() {
+        let query = parse("فاتورة", 0, |_| 0);
+        let text = "رسالة جديدة\nوصلت الفاتورة";
+
+        let highlights = text_highlights(text, &query);
+
+        let chars: Vec<char> = text.chars().collect();
+        let marked: Vec<String> = highlights
+            .iter()
+            .map(|&(start, end)| chars[start..end].iter().collect())
+            .collect();
+        assert_eq!(marked, ["فاتورة"]);
+    }
 
     /// A fake OCR: for each file, the words each language "recognizes".
     #[derive(Default)]
