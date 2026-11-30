@@ -392,8 +392,10 @@ function showMessage(text) {
 }
 
 function onKeyDown(event) {
-  // Keys typed into the tag field are its own (see tagKeyDown).
+  // Keys typed into the tag field are its own (see tagKeyDown), and Enter or
+  // Space on a focused button (a tag's remove button) presses that button.
   if (event.target instanceof Element && event.target.closest(".tag-field")) return;
+  if (event.target instanceof HTMLButtonElement && (event.key === "Enter" || event.key === " ")) return;
   // Ctrl+T: tag the selected screenshot.
   if (event.ctrlKey && !event.shiftKey && !event.altKey && event.code === "KeyT") {
     event.preventDefault();
