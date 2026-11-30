@@ -17,13 +17,15 @@ cd lakta
 cargo build
 ```
 
-The workspace has three crates:
+The workspace has four crates:
 
 - `lakta-core`: the platform-independent engine (search, normalization, OCR
   merge, SQLite index).
 - `lakta-windows`: thin adapters over Windows APIs (OCR, known folders,
   hotkeys, the file-system probe and the folder watcher).
 - `lakta-cli`: the `lakta` command-line tool.
+- `lakta-app`: the Tauri tray app and search window (`ui/` is plain HTML, CSS
+  and JavaScript; no npm).
 
 ## Checks every change must pass
 
@@ -39,6 +41,29 @@ The global-hotkey tests in `crates/lakta-windows/tests/system.rs` register real
 hotkeys, so they skip themselves when the `CI` environment variable is set.
 They run normally on your PC. If only those fail, another test run may be
 holding the same hotkeys; run again.
+
+## Running the tray app
+
+```
+cargo run -p lakta-app
+```
+
+To try it without touching your real screenshots, point it at a temporary
+data folder and a folder of generated images (these variables are for
+development; they are read in every build):
+
+- `LAKTA_DATA_DIR`: where the index, thumbnails, `settings.json` and the
+  WebView2 profile go (default `%LOCALAPPDATA%\Lakta`).
+- `LAKTA_FOLDERS`: the folders to watch, separated by `;` (default: your
+  Screenshots folder, plus Game Bar's captures folder if it exists).
+- `LAKTA_FAKE_WINDOWS_BUILD`: pretend to be this Windows build, e.g. `19045`
+  to see the Windows 10 notice.
+- `LAKTA_LOG_TIMING`: print how long showing the window took, until it is
+  visible and focused.
+
+Icons are generated from `crates/lakta-app/icons/*.svg` with
+`cargo install tauri-cli --locked` and `cargo tauri icon <svg> -o <folder>`;
+the results are committed.
 
 ## How we write code
 

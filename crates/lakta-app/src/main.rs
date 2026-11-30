@@ -93,8 +93,13 @@ fn setup(app: &mut tauri::App) -> Result<(), String> {
     let open =
         || Searcher::open(&data_dir.join("lakta.db"), WindowsClock).map_err(|e| e.to_string());
 
-    let language = ocr::preferred_languages()
+    // Windows Runtime calls initialise COM on the calling thread as
+    // multithreaded, which would make the main thread's window creation
+    // (OLE, single-threaded) panic. So ask from a thread of its own.
+    let language = std::thread::spawn(ocr::preferred_languages)
+        .join()
         .ok()
+        .and_then(Result::ok)
         .and_then(|tags| tags.into_iter().next())
         .unwrap_or_else(|| "en-US".to_owned());
     app.manage(AppState {
