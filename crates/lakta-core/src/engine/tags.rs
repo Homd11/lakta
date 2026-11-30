@@ -5,7 +5,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
-use super::{EngineError, Result, SCHEMA_VERSION, search};
+use super::{EngineError, Hit, Result, SCHEMA_VERSION, search};
 use crate::normalize::normalize;
 
 /// Longest tag, in characters.
@@ -84,6 +84,28 @@ fn rewrite_search_rows(db: &Connection, id: i64) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// A game session, as the review shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameSession {
+    pub id: i64,
+    /// The game's friendly name.
+    pub app: String,
+    pub exe: String,
+    /// Unix seconds; `ended_at` is `None` while the game still runs.
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+}
+
+/// What the tag review window shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Review {
+    pub session: GameSession,
+    /// The session's screenshots, oldest first.
+    pub shots: Vec<Hit>,
+    /// Tags to offer: at most 8.
+    pub suggestions: Vec<String>,
 }
 
 /// Adds and removes tags. The window edits tags while the indexer owns the
@@ -207,6 +229,97 @@ impl Tagger {
             }
         }
         self.top_tags(None)
+    }
+
+    /// The game session `id`, or with `None` the latest one that has a
+    /// screenshot, with its screenshots (oldest first, with their tags) and
+    /// the tags to suggest. `None` when there is no such session. Screenshots
+    /// that failed to read are left out: there is nothing to show of them.
+    pub fn review_session(&self, id: Option<i64>) -> Result<Option<Review>> {
+        const COLUMNS: &str =
+            "SELECT g.id, g.app, g.exe, g.started_at, g.ended_at FROM game_session g";
+        let map = |row: &rusqlite::Row<'_>| {
+            Ok(GameSession {
+                id: row.get(0)?,
+                app: row.get(1)?,
+                exe: row.get(2)?,
+                started_at: row.get(3)?,
+                ended_at: row.get(4)?,
+            })
+        };
+        let session = match id {
+            Some(id) => self
+                .db
+                .query_row(&format!("{COLUMNS} WHERE g.id = ?1"), [id], map)
+                .optional()?,
+            None => self
+                .db
+                .query_row(
+                    &format!(
+                        "{COLUMNS} WHERE EXISTS (SELECT 1 FROM screenshot s
+                             WHERE s.game_session_id = g.id
+                               AND s.status IN ('indexed', 'pending'))
+                         ORDER BY g.started_at DESC, g.id DESC LIMIT 1"
+                    ),
+                    [],
+                    map,
+                )
+                .optional()?,
+        };
+        let Some(session) = session else {
+            return Ok(None);
+        };
+        let mut statement = self.db.prepare(
+            "SELECT id, path, width, height, captured_at, app, title FROM screenshot
+             WHERE game_session_id = ?1 AND status IN ('indexed', 'pending')
+             ORDER BY captured_at, id",
+        )?;
+        let rows = statement.query_map([session.id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, u32>(2)?,
+                row.get::<_, u32>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+            ))
+        })?;
+        let mut shots = Vec::new();
+        for row in rows {
+            let (id, path, width, height, captured_at, app, title) = row?;
+            shots.push(Hit {
+                id,
+                path: path.into(),
+                width,
+                height,
+                marks: None,
+                snippet: None,
+                highlights: Vec::new(),
+                captured_at,
+                app,
+                title,
+                title_highlights: Vec::new(),
+                tags: display_names(&self.db, id)?,
+            });
+        }
+        let mut suggestions = self.top_tags(Some(&session.exe))?;
+        if suggestions.is_empty() {
+            suggestions = self.top_tags(None)?;
+        }
+        Ok(Some(Review {
+            session,
+            shots,
+            suggestions,
+        }))
+    }
+
+    /// Records that the user has been through session `id`. An unknown id
+    /// changes nothing.
+    pub fn mark_reviewed(&self, id: i64) -> Result<()> {
+        self.db
+            .execute("UPDATE game_session SET reviewed = 1 WHERE id = ?1", [id])?;
+        Ok(())
     }
 
     fn top_tags(&self, exe: Option<&str>) -> Result<Vec<String>> {

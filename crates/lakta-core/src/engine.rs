@@ -22,7 +22,7 @@ mod tags;
 pub use clue::WindowEvent;
 pub use live::{FileProbe, FileStat, Job, JobResult, Next, Outcome, Status, thousands};
 pub use search::{MarkedText, Screenshot, Searcher};
-pub use tags::Tagger;
+pub use tags::{GameSession, Review, Tagger};
 
 /// What one OCR language recognized in one image.
 #[derive(Debug, Clone, PartialEq)]
@@ -3762,6 +3762,210 @@ mod tests {
         let tagger = Tagger::open(&db).unwrap();
         tagger.add(&[hits[0].id], "Bills").unwrap();
         assert_eq!(engine.search("bills").unwrap().len(), 1);
+    }
+
+    // ---- the review after a game ----
+
+    /// Puts the screenshots into a new session of `exe`, with the given
+    /// capture times (the game's own pid is irrelevant here).
+    fn session_of(engine: &Engine<FakeOcr>, exe: &str, app: &str, shots: &[(&str, i64)]) -> i64 {
+        engine
+            .db
+            .execute(
+                "INSERT INTO game_session (exe, app, pid, started_at, ended_at)
+                 VALUES (?1, ?2, 1, 100, 900)",
+                params![exe, app],
+            )
+            .unwrap();
+        let session = engine.db.last_insert_rowid();
+        for (path, captured_at) in shots {
+            engine
+                .db
+                .execute(
+                    "UPDATE screenshot SET game_session_id = ?2, captured_at = ?3 WHERE path = ?1",
+                    params![path, session, captured_at],
+                )
+                .unwrap();
+        }
+        session
+    }
+
+    #[test]
+    fn the_review_has_the_session_and_its_screenshots_oldest_first_with_tags() {
+        let dir = TempDir::new("lakta-review-order");
+        let (engine, tagger) = tagged_index(
+            &dir,
+            &[
+                (SHOT_A, "late", "arena.exe"),
+                (SHOT_B, "early", "arena.exe"),
+                (SHOT_C, "elsewhere", "arena.exe"),
+            ],
+        );
+        let session = session_of(
+            &engine,
+            "arena.exe",
+            "Arena",
+            &[(SHOT_A, 500), (SHOT_B, 300)],
+        );
+        let (a, b) = (id_of(&engine, SHOT_A), id_of(&engine, SHOT_B));
+        tagger.add(&[a], "Ace").unwrap();
+
+        let review = tagger.review_session(Some(session)).unwrap().unwrap();
+
+        assert_eq!(review.session.id, session);
+        assert_eq!(review.session.app, "Arena");
+        assert_eq!(review.session.exe, "arena.exe");
+        assert_eq!(
+            (review.session.started_at, review.session.ended_at),
+            (100, Some(900))
+        );
+        let shown: Vec<(i64, Vec<String>)> = review
+            .shots
+            .iter()
+            .map(|hit| (hit.id, hit.tags.clone()))
+            .collect();
+        assert_eq!(shown, vec![(b, vec![]), (a, vec!["Ace".to_owned()])]);
+        assert_eq!(review.shots[0].path, PathBuf::from(SHOT_B));
+        assert_eq!(review.shots[0].captured_at, 300);
+    }
+
+    #[test]
+    fn the_review_leaves_out_failed_screenshots_and_keeps_pending_ones() {
+        let dir = TempDir::new("lakta-review-status");
+        let (engine, tagger) = tagged_index(
+            &dir,
+            &[
+                (SHOT_A, "one", "arena.exe"),
+                (SHOT_B, "two", "arena.exe"),
+                (SHOT_C, "three", "arena.exe"),
+            ],
+        );
+        let session = session_of(
+            &engine,
+            "arena.exe",
+            "Arena",
+            &[(SHOT_A, 1), (SHOT_B, 2), (SHOT_C, 3)],
+        );
+        for (path, status) in [(SHOT_B, "pending"), (SHOT_C, "failed")] {
+            engine
+                .db
+                .execute(
+                    "UPDATE screenshot SET status = ?2 WHERE path = ?1",
+                    params![path, status],
+                )
+                .unwrap();
+        }
+
+        let review = tagger.review_session(Some(session)).unwrap().unwrap();
+
+        let shown: Vec<&Path> = review.shots.iter().map(|hit| hit.path.as_path()).collect();
+        assert_eq!(shown, vec![Path::new(SHOT_A), Path::new(SHOT_B)]);
+    }
+
+    #[test]
+    fn no_id_means_the_latest_session_that_has_screenshots() {
+        let dir = TempDir::new("lakta-review-latest");
+        let (engine, tagger) = tagged_index(
+            &dir,
+            &[(SHOT_A, "one", "arena.exe"), (SHOT_B, "two", "chess.exe")],
+        );
+        let older = session_of(&engine, "arena.exe", "Arena", &[(SHOT_A, 1)]);
+        let newer = session_of(&engine, "chess.exe", "Chess", &[(SHOT_B, 2)]);
+        let empty = session_of(&engine, "golf.exe", "Golf", &[]);
+        engine
+            .db
+            .execute(
+                "UPDATE game_session SET started_at = 500 WHERE id = ?1",
+                [newer],
+            )
+            .unwrap();
+        engine
+            .db
+            .execute(
+                "UPDATE game_session SET started_at = 800 WHERE id = ?1",
+                [empty],
+            )
+            .unwrap();
+
+        let review = tagger.review_session(None).unwrap().unwrap();
+        assert_eq!(review.session.id, newer);
+
+        engine
+            .db
+            .execute(
+                "UPDATE screenshot SET game_session_id = NULL WHERE path = ?1",
+                [SHOT_B],
+            )
+            .unwrap();
+        let review = tagger.review_session(None).unwrap().unwrap();
+        assert_eq!(review.session.id, older);
+    }
+
+    #[test]
+    fn there_is_no_review_without_a_session_with_screenshots_or_for_an_unknown_id() {
+        let dir = TempDir::new("lakta-review-none");
+        let (engine, tagger) = tagged_index(&dir, &[(SHOT_A, "one", "arena.exe")]);
+        assert_eq!(tagger.review_session(None).unwrap(), None);
+        session_of(&engine, "arena.exe", "Arena", &[]);
+        assert_eq!(tagger.review_session(None).unwrap(), None);
+
+        assert_eq!(tagger.review_session(Some(999)).unwrap(), None);
+    }
+
+    #[test]
+    fn the_review_suggests_the_tags_used_with_that_game_or_else_the_most_used() {
+        let dir = TempDir::new("lakta-review-suggest");
+        let (engine, tagger) = tagged_index(
+            &dir,
+            &[
+                (SHOT_A, "one", "arena.exe"),
+                (SHOT_B, "two", "arena.exe"),
+                (SHOT_C, "three", "chess.exe"),
+            ],
+        );
+        let (a, b, c) = (
+            id_of(&engine, SHOT_A),
+            id_of(&engine, SHOT_B),
+            id_of(&engine, SHOT_C),
+        );
+        tagger.add(&[a, b], "Ace").unwrap();
+        tagger.add(&[a], "Clutch").unwrap();
+        tagger.add(&[c], "Mate").unwrap();
+        tagger.add(&[c], "Ace").unwrap();
+        let arena = session_of(&engine, "arena.exe", "Arena", &[(SHOT_A, 1)]);
+        let golf = session_of(&engine, "golf.exe", "Golf", &[(SHOT_B, 2)]);
+
+        let known = tagger.review_session(Some(arena)).unwrap().unwrap();
+        assert_eq!(known.suggestions, vec!["Ace", "Clutch"]);
+
+        // Nobody has tagged anything of golf.exe: the tags used most overall.
+        let unknown = tagger.review_session(Some(golf)).unwrap().unwrap();
+        assert_eq!(unknown.suggestions, vec!["Ace", "Clutch", "Mate"]);
+    }
+
+    #[test]
+    fn a_reviewed_session_is_marked_and_still_opens_by_id() {
+        let dir = TempDir::new("lakta-review-mark");
+        let (engine, tagger) = tagged_index(&dir, &[(SHOT_A, "one", "arena.exe")]);
+        let session = session_of(&engine, "arena.exe", "Arena", &[(SHOT_A, 1)]);
+        let reviewed = || -> i64 {
+            engine
+                .db
+                .query_row(
+                    "SELECT reviewed FROM game_session WHERE id = ?1",
+                    [session],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(reviewed(), 0);
+
+        tagger.mark_reviewed(session).unwrap();
+
+        assert_eq!(reviewed(), 1);
+        assert!(tagger.review_session(Some(session)).unwrap().is_some());
+        // An unknown id is not an error.
+        tagger.mark_reviewed(999).unwrap();
     }
 
     #[test]
