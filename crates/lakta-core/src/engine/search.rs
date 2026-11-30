@@ -8,8 +8,8 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params_from_iter};
 
 use super::{
-    Boundary, Clock, Hit, MAX_RESULTS, Result, is_word_start_term, matching_line, occurrences,
-    rank, text_highlights,
+    Boundary, Clock, Hit, MAX_RESULTS, Result, is_word_start_term, line_highlights, matching_line,
+    occurrences, rank, text_highlights,
 };
 use crate::normalize::normalize;
 use crate::ocr_merge::Word;
@@ -140,7 +140,9 @@ pub(super) fn search(
     let words_expression = words_expression(&latin, &query.short_terms);
 
     let mut values: Vec<Value> = Vec::new();
-    let mut sql = String::from("SELECT s.id, s.path, s.text, s.captured_at, s.width, s.height ");
+    let mut sql = String::from(
+        "SELECT s.id, s.path, s.text, s.captured_at, s.width, s.height, s.app, s.title ",
+    );
     let order;
     if !other.is_empty() {
         sql.push_str(
@@ -189,12 +191,17 @@ pub(super) fn search(
             row.get::<_, i64>(3)?,
             row.get::<_, u32>(4)?,
             row.get::<_, u32>(5)?,
+            row.get::<_, Option<String>>(6)?,
+            row.get::<_, Option<String>>(7)?,
         ))
     })?;
 
     let mut hits = Vec::new();
     for row in rows {
-        let (id, path, text, captured_at, width, height) = row?;
+        let (id, path, text, captured_at, width, height, app, title) = row?;
+        let title_highlights = title
+            .as_deref()
+            .map_or_else(Vec::new, |title| line_highlights(title, &query));
         let (snippet, highlights) = match matching_line(&text, &query) {
             Some((line, highlights)) => (Some(line), highlights),
             None => (None, Vec::new()),
@@ -208,6 +215,9 @@ pub(super) fn search(
             snippet,
             highlights,
             captured_at,
+            app,
+            title,
+            title_highlights,
         });
     }
 

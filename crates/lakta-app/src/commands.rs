@@ -290,6 +290,9 @@ mod tests {
             snippet: Some("Electricity invoice".to_owned()),
             highlights: vec![(12, 19)],
             captured_at: 1_764_000_000,
+            app: None,
+            title: None,
+            title_highlights: Vec::new(),
         }
     }
 

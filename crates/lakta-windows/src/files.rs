@@ -65,6 +65,10 @@ impl FileProbe for WindowsFiles {
                 data.ftLastWriteTime.dwHighDateTime,
                 data.ftLastWriteTime.dwLowDateTime,
             ),
+            created: filetime_to_unix_millis(
+                data.ftCreationTime.dwHighDateTime,
+                data.ftCreationTime.dwLowDateTime,
+            ),
             attributes: data.dwFileAttributes,
         }))
     }

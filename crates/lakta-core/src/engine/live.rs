@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{OptionalExtension, params};
 
+use super::clue::{Clue, HISTORY_MS};
 use super::{Engine, Result, TextRecognizer, name_and_folder, normalize};
 use crate::files::{is_cloud_only, is_indexable_image};
 
@@ -48,6 +49,9 @@ pub struct FileStat {
     /// Last-modified time, in Unix milliseconds (so a same-size rewrite
     /// within one second still looks different).
     pub modified: i64,
+    /// When the file was created, in Unix milliseconds (0 if unknown): the
+    /// moment a screenshot was taken, for the app clue.
+    pub created: i64,
     /// Windows attribute bits (`FILE_ATTRIBUTE_*`).
     pub attributes: u32,
 }
@@ -106,6 +110,9 @@ pub(super) struct Task {
     /// A removal found by `reconcile`: it waits until nothing is left to
     /// index, so a file moved while Lakta was off is still seen as moved.
     held: bool,
+    /// The app in front when a new screenshot was created, worked out when
+    /// it was first seen (the window history moves on) and stored with it.
+    clue: Option<Clue>,
 }
 
 /// One image for a worker to read: everything it needs, nothing it doesn't.
@@ -435,6 +442,7 @@ impl<R: TextRecognizer> Engine<R> {
                     job.modified,
                     job.modified.div_euclid(1000),
                     job.hash.as_deref(),
+                    task.clue.as_ref(),
                 )?;
                 outcomes.push(Outcome::Indexed(job.path));
             }
@@ -494,6 +502,13 @@ impl<R: TextRecognizer> Engine<R> {
                 if backlog {
                     self.backlog_total.set(self.backlog_total.get() + 1);
                 }
+                // Only a live file that isn't in the index yet is new: files
+                // found by reconcile, and ones read again, get no new clue.
+                let clue = if backlog || self.stored_status(path)?.is_some() {
+                    None
+                } else {
+                    self.clue_for_new_file(stat.as_ref())
+                };
                 queue.insert(
                     key(path),
                     Task {
@@ -506,6 +521,7 @@ impl<R: TextRecognizer> Engine<R> {
                         failures: 0,
                         modified,
                         held: false,
+                        clue,
                     },
                 );
             }
@@ -542,9 +558,23 @@ impl<R: TextRecognizer> Engine<R> {
                 failures: 0,
                 modified: 0,
                 held,
+                clue: None,
             },
         );
         Ok(())
+    }
+
+    /// The app in front when a new file was created, or, when the file system
+    /// can't say (or it is older than the history reaches, like a file moved
+    /// in from elsewhere), when Lakta first saw it.
+    fn clue_for_new_file(&self, stat: Option<&FileStat>) -> Option<Clue> {
+        let now = self.clock.now_millis();
+        let at = stat.map_or(0, |stat| stat.created);
+        let at = if at > 0 { at } else { now };
+        if at < now - HISTORY_MS {
+            return None;
+        }
+        self.windows.borrow().clue_at(at)
     }
 
     /// Takes one step with a file waiting to be indexed. Returns the OCR job

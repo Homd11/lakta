@@ -13,9 +13,11 @@ use crate::normalize::{normalize, normalize_with_map};
 use crate::ocr_merge::{EngineOutput, Word, merge};
 use crate::query::Query;
 
+mod clue;
 mod live;
 mod search;
 
+pub use clue::WindowEvent;
 pub use live::{FileProbe, FileStat, Job, JobResult, Next, Outcome, Status, thousands};
 pub use search::{MarkedText, Screenshot, Searcher};
 
@@ -125,6 +127,13 @@ pub struct Hit {
     pub highlights: Vec<(usize, usize)>,
     /// When the screenshot was taken, in Unix seconds.
     pub captured_at: i64,
+    /// The app that was in front when it was taken (its friendly name), for
+    /// screenshots that appeared while Lakta ran.
+    pub app: Option<String>,
+    /// The window title that was in front, unless it was a private window.
+    pub title: Option<String>,
+    /// Where the query matched inside `title`, as character ranges.
+    pub title_highlights: Vec<(usize, usize)>,
 }
 
 /// Indexes and searches screenshots.
@@ -140,6 +149,8 @@ pub struct Engine<R> {
     paused: std::cell::Cell<bool>,
     /// Backlog files queued since the backlog last drained (see `status`).
     backlog_total: std::cell::Cell<usize>,
+    /// The recent foreground windows, for the app clue (see `clue`).
+    windows: RefCell<clue::History>,
 }
 
 /// Most results a search returns.
@@ -147,7 +158,15 @@ const MAX_RESULTS: i64 = 200;
 
 /// Bumped whenever the schema changes. An older index is rebuilt from
 /// scratch: it's a cache of the screenshots, which re-indexing restores.
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
+
+/// Version 5 to 6, in place: the app clue columns. Rebuilding would mean
+/// reading every screenshot again, which takes minutes.
+const MIGRATE_5_TO_6: &str = "
+    ALTER TABLE screenshot ADD COLUMN app TEXT;
+    ALTER TABLE screenshot ADD COLUMN app_exe TEXT;
+    ALTER TABLE screenshot ADD COLUMN title TEXT;
+";
 
 const SCHEMA: &str = "
     CREATE TABLE screenshot (
@@ -171,12 +190,18 @@ const SCHEMA: &str = "
                     CHECK (status IN ('pending', 'indexed', 'failed', 'skipped_cloud')),
         -- Hash of the file's bytes, computed once per file version. It finds
         -- a renamed or moved file's record again. NULL when never hashed.
-        content_hash TEXT
+        content_hash TEXT,
+        -- The app and window title in front when a new screenshot was taken:
+        -- friendly name, exe file name, title (NULL for none, or a private
+        -- window). Screenshots found by reconciling have none.
+        app         TEXT,
+        app_exe     TEXT,
+        title       TEXT
     );
     CREATE INDEX screenshot_captured_at ON screenshot (captured_at);
     CREATE INDEX screenshot_content_hash ON screenshot (content_hash);
     -- Normalized copies of everything searchable; rowid = screenshot.id.
-    -- app, title and tags stay empty until the tickets that fill them.
+    -- tags stay empty until the ticket that fills them.
     CREATE VIRTUAL TABLE search_index
         USING fts5(name, folder, body, app, title, tags, tokenize = 'trigram');
     -- The same text split into whole words, for 1–2 character terms.
@@ -201,7 +226,12 @@ impl<R: TextRecognizer> Engine<R> {
 
     fn with_connection(db: Connection, recognizer: R, clock: Box<dyn Clock>) -> Result<Self> {
         let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version != SCHEMA_VERSION {
+        if version == 5 {
+            let tx = db.unchecked_transaction()?;
+            db.execute_batch(MIGRATE_5_TO_6)?;
+            db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.commit()?;
+        } else if version != SCHEMA_VERSION {
             db.execute_batch(
                 "DROP TABLE IF EXISTS screenshot;
                  DROP TABLE IF EXISTS search_index;
@@ -219,7 +249,15 @@ impl<R: TextRecognizer> Engine<R> {
             in_flight: RefCell::default(),
             paused: std::cell::Cell::default(),
             backlog_total: std::cell::Cell::default(),
+            windows: RefCell::default(),
         })
+    }
+
+    /// The foreground window changed, or its title did. Screenshots that
+    /// appear afterwards are matched to the window that was in front when the
+    /// file was created, so keep these coming in order.
+    pub fn window_changed(&self, event: WindowEvent) {
+        self.windows.borrow_mut().push(event);
     }
 
     /// Uses `probe` to look at the file system. Without one, the engine
@@ -268,10 +306,13 @@ impl<R: TextRecognizer> Engine<R> {
             modified,
             captured_at,
             content_hash,
+            None,
         )
     }
 
-    /// Stores what OCR found in `path` as indexed.
+    /// Stores what OCR found in `path` as indexed. A new `clue` is recorded;
+    /// without one, whatever clue the file already has is kept.
+    #[allow(clippy::too_many_arguments)]
     fn store(
         &self,
         path: &Path,
@@ -280,6 +321,7 @@ impl<R: TextRecognizer> Engine<R> {
         modified: i64,
         captured_at: i64,
         content_hash: Option<&str>,
+        clue: Option<&clue::Clue>,
     ) -> Result<()> {
         let (width, height) = (recognition.width, recognition.height);
         let merged = merge(&recognition.outputs);
@@ -291,40 +333,52 @@ impl<R: TextRecognizer> Engine<R> {
         // all written or none are. (Otherwise stopping between statements
         // could leave a file marked indexed that search cannot find.)
         let tx = self.db.unchecked_transaction()?;
-        let id: i64 = self.db.query_row(
-            "INSERT INTO screenshot
+        let (id, app, app_exe, title): (i64, Option<String>, Option<String>, Option<String>) =
+            self.db.query_row(
+                "INSERT INTO screenshot
                      (path, text, words, width, height, captured_at, size, modified, status,
-                      content_hash)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'indexed', ?9)
+                      content_hash, app, app_exe, title)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'indexed', ?9, ?10, ?11, ?12)
              ON CONFLICT (path) DO UPDATE SET
                  text = excluded.text, words = excluded.words,
                  width = excluded.width, height = excluded.height,
                  captured_at = excluded.captured_at, size = excluded.size,
                  modified = excluded.modified, status = 'indexed',
-                 content_hash = excluded.content_hash
-             RETURNING id",
-            params![
-                path.to_string_lossy(),
-                text,
-                words,
-                width,
-                height,
-                captured_at,
-                size as i64,
-                modified,
-                content_hash
-            ],
-            |row| row.get(0),
-        )?;
+                 content_hash = excluded.content_hash,
+                 app = COALESCE(excluded.app, app),
+                 app_exe = COALESCE(excluded.app_exe, app_exe),
+                 title = COALESCE(excluded.title, title)
+             RETURNING id, app, app_exe, title",
+                params![
+                    path.to_string_lossy(),
+                    text,
+                    words,
+                    width,
+                    height,
+                    captured_at,
+                    size as i64,
+                    modified,
+                    content_hash,
+                    clue.map(|clue| &clue.app),
+                    clue.map(|clue| &clue.exe),
+                    clue.and_then(|clue| clue.title.as_ref()),
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?;
         let (name, folder, body) = (normalize(&name), normalize(&folder), normalize(&text));
+        // The search rows follow the stored clue, which may be an older one.
+        let app = app.map_or_else(String::new, |app| {
+            clue::searchable_app(&app, app_exe.as_deref().unwrap_or_default())
+        });
+        let title = title.map_or_else(String::new, |title| normalize(&title));
         self.delete_search_rows(id)?;
         for table in ["search_index", "search_words"] {
             self.db.execute(
                 &format!(
                     "INSERT INTO {table} (rowid, name, folder, body, app, title, tags)
-                     VALUES (?1, ?2, ?3, ?4, '', '', '')"
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, '')"
                 ),
-                params![id, name, folder, body],
+                params![id, name, folder, body, app, title],
             )?;
         }
         tx.commit()?;
@@ -1161,6 +1215,7 @@ mod tests {
             let stat = FileStat {
                 size,
                 modified: modified_ms,
+                created: modified_ms,
                 attributes: ATTR_ARCHIVE,
             };
             self.files.borrow_mut().insert(PathBuf::from(path), stat);
@@ -1190,6 +1245,12 @@ mod tests {
         fn set_attributes(&self, path: &str, attributes: u32) {
             if let Some(stat) = self.files.borrow_mut().get_mut(Path::new(path)) {
                 stat.attributes = attributes;
+            }
+        }
+
+        fn set_created(&self, path: &str, created_ms: i64) {
+            if let Some(stat) = self.files.borrow_mut().get_mut(Path::new(path)) {
+                stat.created = created_ms;
             }
         }
 
@@ -2655,5 +2716,339 @@ mod tests {
         let reopened = Engine::open(&db, ocr(), fixed_clock()).unwrap();
 
         assert_eq!(paths(&reopened.search("invoice").unwrap()), vec![BILL]);
+    }
+
+    // ---- the app clue ----
+
+    /// When the fake clock starts, in Unix milliseconds.
+    const BASE: i64 = NOW * 1000;
+    const SNIP: &str = r"C:\Shots\Screenshot 2026-11-28 150000.png";
+
+    fn win(at: i64, exe: &str, app: &str, title: &str) -> WindowEvent {
+        WindowEvent {
+            at,
+            exe: exe.to_owned(),
+            app: app.to_owned(),
+            title: title.to_owned(),
+            class: "Chrome_WidgetWin_1".to_owned(),
+        }
+    }
+
+    /// A screenshot file created at `created_ms` shows up and is indexed.
+    fn snip_at(live: &Live, path: &str, created_ms: i64) {
+        live.disk.put_ms(path, 4000, created_ms);
+        live.engine.file_changed(Path::new(path)).unwrap();
+        live.run_for(5000);
+    }
+
+    fn only_hit(live: &Live, query: &str) -> Hit {
+        let mut hits = live.engine.search(query).unwrap();
+        assert_eq!(hits.len(), 1, "search {query:?}");
+        hits.remove(0)
+    }
+
+    fn live_blank() -> Live {
+        Live::new(FakeOcr::new(&["en-US"]))
+    }
+
+    #[test]
+    fn a_new_screenshot_is_found_by_its_app_and_its_window_title() {
+        let live = live_blank();
+        live.engine.window_changed(win(
+            BASE - 5000,
+            "chrome.exe",
+            "Google Chrome",
+            "Aces compilation - YouTube",
+        ));
+
+        snip_at(&live, SNIP, BASE);
+
+        for query in ["chrome", "google", "compilation", "aces youtube"] {
+            assert_eq!(paths(&live.engine.search(query).unwrap()), vec![SNIP]);
+        }
+        let hit = only_hit(&live, "compilation");
+        assert_eq!(hit.app.as_deref(), Some("Google Chrome"));
+        assert_eq!(hit.title.as_deref(), Some("Aces compilation - YouTube"));
+        assert_eq!(hit.title_highlights, vec![(5, 16)]);
+    }
+
+    #[test]
+    fn the_exe_name_is_searchable_too() {
+        let live = live_blank();
+        live.engine.window_changed(win(
+            BASE - 5000,
+            "VALORANT-Win64-Shipping.exe",
+            "Riot Client",
+            "",
+        ));
+
+        snip_at(&live, SNIP, BASE);
+
+        let hit = only_hit(&live, "valorant");
+        assert_eq!(hit.app.as_deref(), Some("Riot Client"));
+        assert_eq!(hit.title, None);
+        assert_eq!(paths(&live.engine.search("riot").unwrap()), vec![SNIP]);
+    }
+
+    #[test]
+    fn alt_tabbing_right_after_the_snip_does_not_change_the_clue() {
+        let live = live_blank();
+        live.engine
+            .window_changed(win(BASE - 5000, "game.exe", "Game A", ""));
+        live.engine
+            .window_changed(win(BASE + 100, "chat.exe", "Chat B", ""));
+
+        snip_at(&live, SNIP, BASE);
+
+        assert_eq!(paths(&live.engine.search("game").unwrap()), vec![SNIP]);
+        assert!(live.engine.search("chat").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_tab_switch_just_before_the_snip_gives_the_new_title() {
+        let live = live_blank();
+        live.engine
+            .window_changed(win(BASE - 9000, "chrome.exe", "Google Chrome", "Tab one"));
+        live.engine
+            .window_changed(win(BASE - 300, "chrome.exe", "Google Chrome", "Tab two"));
+
+        snip_at(&live, SNIP, BASE);
+
+        assert_eq!(only_hit(&live, "chrome").title.as_deref(), Some("Tab two"));
+        assert!(live.engine.search("one").unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_title_as_it_was_at_the_snip_is_kept_not_the_later_one() {
+        let live = live_blank();
+        live.engine
+            .window_changed(win(BASE - 9000, "chrome.exe", "Google Chrome", "Tab one"));
+        live.engine
+            .window_changed(win(BASE + 200, "chrome.exe", "Google Chrome", "Tab two"));
+
+        snip_at(&live, SNIP, BASE);
+
+        assert_eq!(only_hit(&live, "chrome").title.as_deref(), Some("Tab one"));
+    }
+
+    #[test]
+    fn the_snipping_overlay_appearing_just_before_the_file_is_ignored() {
+        let live = live_blank();
+        live.engine
+            .window_changed(win(BASE - 5000, "game.exe", "Game A", "Round 3"));
+        for (exe, class) in [
+            ("SnippingTool.exe", "Windows.UI.Core.CoreWindow"),
+            ("ScreenClippingHost.exe", "Windows.UI.Core.CoreWindow"),
+            ("explorer.exe", "Shell_TrayWnd"),
+            ("LAKTA-APP.EXE", "WebView2"),
+        ] {
+            let mut event = win(BASE - 400, exe, "Overlay", "Snipping");
+            event.class = class.to_owned();
+            live.engine.window_changed(event);
+        }
+
+        snip_at(&live, SNIP, BASE);
+
+        let hit = only_hit(&live, "game");
+        assert_eq!(hit.title.as_deref(), Some("Round 3"));
+        assert!(live.engine.search("overlay").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_file_explorer_window_is_a_real_app() {
+        let live = live_blank();
+        let mut event = win(BASE - 500, "explorer.exe", "File Explorer", "Downloads");
+        event.class = "CabinetWClass".to_owned();
+        live.engine.window_changed(event);
+
+        snip_at(&live, SNIP, BASE);
+
+        assert_eq!(
+            only_hit(&live, "explorer").title.as_deref(),
+            Some("Downloads")
+        );
+    }
+
+    #[test]
+    fn a_private_window_keeps_the_app_and_drops_the_title() {
+        for (index, title) in [
+            "Bank statements - Incognito",
+            "Bank statements - Microsoft Edge [InPrivate]",
+            "Bank statements - Private Browsing",
+            "Bank statements - Mozilla Firefox (Private Browsing)",
+            "كشف الحساب - التصفح المتخفي",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let live = live_blank();
+            live.engine
+                .window_changed(win(BASE - 500, "msedge.exe", "Microsoft Edge", title));
+
+            snip_at(&live, SNIP, BASE);
+
+            let hit = only_hit(&live, "edge");
+            assert_eq!(hit.app.as_deref(), Some("Microsoft Edge"), "case {index}");
+            assert_eq!(hit.title, None, "case {index}");
+            assert!(live.engine.search("statements").unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_reconciled_file_has_no_clue() {
+        let live = live_blank();
+        live.engine
+            .window_changed(win(BASE - 500, "chrome.exe", "Google Chrome", "A page"));
+        live.disk.put_ms(SNIP, 4000, BASE);
+
+        live.engine.reconcile(&[PathBuf::from(SHOTS)]).unwrap();
+        live.run_for(5000);
+
+        let hits = live.engine.search("").unwrap();
+        assert_eq!(paths(&hits), vec![SNIP]);
+        assert_eq!((hits[0].app.clone(), hits[0].title.clone()), (None, None));
+        assert!(live.engine.search("chrome").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_file_changed_after_the_snip_keeps_its_clue() {
+        let live = live_blank();
+        live.engine
+            .window_changed(win(BASE - 500, "chrome.exe", "Google Chrome", "A page"));
+        snip_at(&live, SNIP, BASE);
+        // The user switches window, then edits the screenshot.
+        live.engine
+            .window_changed(win(BASE + 20_000, "paint.exe", "Paint", "Untitled"));
+
+        live.disk.put_ms(SNIP, 5000, BASE + 30_000);
+        live.engine.file_changed(Path::new(SNIP)).unwrap();
+        live.run_for(5000);
+
+        assert_eq!(only_hit(&live, "chrome").title.as_deref(), Some("A page"));
+        assert!(live.engine.search("paint").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_moved_screenshot_keeps_its_clue() {
+        let live = live_blank();
+        live.engine
+            .window_changed(win(BASE - 500, "chrome.exe", "Google Chrome", "A page"));
+        snip_at(&live, SNIP, BASE);
+        live.engine
+            .window_changed(win(BASE + 4_000, "paint.exe", "Paint", "Untitled"));
+
+        live.disk.rename(SNIP, RENAMED);
+        live.engine.file_removed(Path::new(SNIP)).unwrap();
+        live.engine.file_changed(Path::new(RENAMED)).unwrap();
+        assert_eq!(only(live.run_for(10_000)), vec![moved(SNIP, RENAMED)]);
+
+        let hit = only_hit(&live, "chrome");
+        assert_eq!(hit.path, PathBuf::from(RENAMED));
+        assert_eq!(hit.title.as_deref(), Some("A page"));
+        assert!(live.engine.search("paint").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_file_with_no_creation_time_uses_when_it_arrived() {
+        let live = live_blank();
+        live.engine
+            .window_changed(win(BASE - 500, "chrome.exe", "Google Chrome", "A page"));
+        live.disk.put_ms(SNIP, 4000, BASE);
+        live.disk.set_created(SNIP, 0);
+        live.engine.file_changed(Path::new(SNIP)).unwrap();
+        live.run_for(5000);
+
+        assert_eq!(paths(&live.engine.search("chrome").unwrap()), vec![SNIP]);
+    }
+
+    #[test]
+    fn a_file_created_long_before_the_history_reaches_has_no_clue() {
+        let live = live_blank();
+        live.engine
+            .window_changed(win(BASE - 500, "chrome.exe", "Google Chrome", "A page"));
+
+        // A file moved in from elsewhere keeps its old creation time.
+        snip_at(&live, SNIP, BASE - 3_600_000);
+
+        assert!(live.engine.search("chrome").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_window_in_front_for_a_long_time_still_counts() {
+        let live = live_blank();
+        live.engine
+            .window_changed(win(BASE - 20 * 60_000, "game.exe", "Game A", "Menu"));
+        live.engine
+            .window_changed(win(BASE - 15 * 60_000, "game.exe", "Game A", "Match"));
+        snip_at(&live, SNIP, BASE);
+
+        assert_eq!(only_hit(&live, "game").title.as_deref(), Some("Match"));
+    }
+
+    #[test]
+    fn a_screenshot_before_any_window_was_seen_has_no_clue() {
+        let live = live_blank();
+        live.engine
+            .window_changed(win(BASE + 100, "chrome.exe", "Google Chrome", "Later"));
+
+        snip_at(&live, SNIP, BASE);
+
+        assert_eq!(live.engine.search("").unwrap()[0].app, None);
+    }
+
+    /// Ticket 05's schema (version 5): no clue columns.
+    const SCHEMA_V5: &str = "
+        CREATE TABLE screenshot (
+            id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            text TEXT NOT NULL, words TEXT NOT NULL, width INTEGER NOT NULL,
+            height INTEGER NOT NULL, captured_at INTEGER NOT NULL,
+            size INTEGER NOT NULL DEFAULT 0, modified INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'indexed'
+                CHECK (status IN ('pending', 'indexed', 'failed', 'skipped_cloud')),
+            content_hash TEXT);
+        CREATE VIRTUAL TABLE search_index
+            USING fts5(name, folder, body, app, title, tags, tokenize = 'trigram');
+        CREATE VIRTUAL TABLE search_words
+            USING fts5(name, folder, body, app, title, tags, tokenize = 'unicode61');
+        INSERT INTO screenshot (id, path, text, words, width, height, captured_at)
+            VALUES (1, 'C:\\Shots\\old.png', 'electricity invoice', '[]', 10, 10, 1000);
+        INSERT INTO search_index (rowid, name, folder, body, app, title, tags)
+            VALUES (1, 'old.png', 'shots', 'electricity invoice', '', '', '');
+        INSERT INTO search_words (rowid, name, folder, body, app, title, tags)
+            VALUES (1, 'old.png', 'shots', 'electricity invoice', '', '', '');
+        PRAGMA user_version = 5;";
+
+    #[test]
+    fn a_version_5_index_is_migrated_in_place_and_keeps_its_rows() {
+        let dir = TempDir::new("lakta-engine-v5");
+        let db = dir.join("lakta.db");
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch(SCHEMA_V5)
+            .unwrap();
+
+        let engine = Engine::open(&db, FakeOcr::new(&["en-US"]), fixed_clock()).unwrap();
+
+        let hits = engine.search("electricity").unwrap();
+        assert_eq!(paths(&hits), vec![r"C:\Shots\old.png"]);
+        assert_eq!(hits[0].snippet.as_deref(), Some("electricity invoice"));
+        assert_eq!(hits[0].app, None);
+        drop(engine);
+
+        // The clue columns work on the migrated index, and it stays migrated.
+        let disk = FakeDisk::default();
+        disk.put_ms(SNIP, 4000, BASE);
+        let clock = StepClock(Rc::new(Cell::new(BASE)));
+        let engine = Engine::open(&db, FakeOcr::new(&["en-US"]), clock.clone())
+            .unwrap()
+            .with_probe(disk);
+        engine.window_changed(win(BASE - 500, "chrome.exe", "Google Chrome", "Page"));
+        engine.file_changed(Path::new(SNIP)).unwrap();
+        for _ in 0..4 {
+            clock.0.set(clock.0.get() + 250);
+            engine.process_due().unwrap();
+        }
+        assert_eq!(paths(&engine.search("chrome").unwrap()), vec![SNIP]);
+        assert_eq!(engine.search("electricity").unwrap().len(), 1);
     }
 }
