@@ -19,6 +19,8 @@ pub struct Settings {
     /// Per-app choices that beat game detection, by exe name: `true` is
     /// always a game, `false` never.
     pub game_overrides: HashMap<String, bool>,
+    /// Show the in-game hint after a screenshot taken in a game.
+    pub game_hint: bool,
 }
 
 impl Default for Settings {
@@ -28,6 +30,7 @@ impl Default for Settings {
             hotkey: hotkey::DEFAULT.label(),
             dismissed_notices: Vec::new(),
             game_overrides: HashMap::new(),
+            game_hint: true,
         }
     }
 }
@@ -183,6 +186,17 @@ mod tests {
 
         assert_eq!(overrides.get("Arena.exe"), Some(&true));
         assert_eq!(overrides.get("chrome.exe"), Some(&false));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_game_hint_is_on_unless_the_file_turns_it_off() {
+        let (path, dir) = temp_file("hint");
+        assert!(Settings::load(&path).game_hint);
+        std::fs::write(&path, r#"{ "keepWindowReady": false }"#).unwrap();
+        assert!(Settings::load(&path).game_hint);
+        std::fs::write(&path, r#"{ "gameHint": false }"#).unwrap();
+        assert!(!Settings::load(&path).game_hint);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

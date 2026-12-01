@@ -3360,7 +3360,10 @@ mod tests {
         };
 
         let searcher = Searcher::open(&db, fixed_clock()).unwrap();
-        assert_eq!(searcher.screenshot(*id).unwrap().unwrap().path, PathBuf::from(SNIP));
+        assert_eq!(
+            searcher.screenshot(*id).unwrap().unwrap().path,
+            PathBuf::from(SNIP)
+        );
         let tagger = Tagger::open(&db).unwrap();
         assert_eq!(tagger.suggestions(*id).unwrap(), Vec::<String>::new());
         let added = tagger.add(&[*id], "Win").unwrap();
