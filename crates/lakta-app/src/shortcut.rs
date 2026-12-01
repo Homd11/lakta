@@ -6,14 +6,14 @@ use tauri::{AppHandle, Manager};
 
 use crate::settings::parse_hotkey;
 use crate::state::{AppState, lock};
-use crate::{tray, window};
+use crate::{quicktag, tray};
 
 /// Shortcuts offered when the configured one is taken. Win+Shift+letter
 /// combinations are mostly unused by Windows itself; each is checked with
 /// `is_available` before it is offered.
 const CANDIDATES: [&str; 4] = ["Win+Shift+F", "Win+Shift+Y", "Win+Shift+K", "Win+Shift+J"];
 
-/// Registers `hotkey` so pressing it shows the search window. `false` if
+/// Registers `hotkey` so pressing it opens quick tag or search. `false` if
 /// another app owns it.
 pub fn register(app: &AppHandle, hotkey: Hotkey) -> bool {
     let Some(state) = app.try_state::<AppState>() else {
@@ -24,7 +24,7 @@ pub fn register(app: &AppHandle, hotkey: Hotkey) -> bool {
     shortcut.listener = None;
     shortcut.label = None;
     let handle = app.clone();
-    let Some(listener) = hotkey::listen(hotkey, move || window::show(&handle)) else {
+    let Some(listener) = hotkey::listen(hotkey, move || quicktag::on_hotkey(&handle)) else {
         return false;
     };
     shortcut.listener = Some(listener);

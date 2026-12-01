@@ -231,6 +231,46 @@ impl Tagger {
         self.top_tags(None)
     }
 
+    /// Screenshot `id` as a hit, with its tags, for the quick-tag box. Works
+    /// for one still waiting for its text; `None` for an unknown or failed one.
+    pub fn shot(&self, id: i64) -> Result<Option<Hit>> {
+        let row = self
+            .db
+            .query_row(
+                "SELECT path, width, height, captured_at, app, title FROM screenshot
+                 WHERE id = ?1 AND status IN ('indexed', 'pending')",
+                [id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, u32>(1)?,
+                        row.get::<_, u32>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((path, width, height, captured_at, app, title)) = row else {
+            return Ok(None);
+        };
+        Ok(Some(Hit {
+            id,
+            path: path.into(),
+            width,
+            height,
+            marks: None,
+            snippet: None,
+            highlights: Vec::new(),
+            captured_at,
+            app,
+            title,
+            title_highlights: Vec::new(),
+            tags: display_names(&self.db, id)?,
+        }))
+    }
+
     /// The game session `id`, or with `None` the latest one that has a
     /// screenshot, with its screenshots (oldest first, with their tags) and
     /// the tags to suggest. `None` when there is no such session. Screenshots

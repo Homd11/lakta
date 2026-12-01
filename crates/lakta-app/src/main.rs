@@ -9,6 +9,7 @@ mod notices;
 mod placement;
 mod progress;
 mod protocol;
+mod quicktag;
 mod review;
 mod route;
 mod settings;
@@ -22,7 +23,7 @@ use std::sync::Mutex;
 
 use lakta_core::engine::{Searcher, Tagger};
 use lakta_windows::system::{self, WindowsClock};
-use lakta_windows::{hotkey, ocr};
+use lakta_windows::{hint, hotkey, ocr};
 use tauri::{Emitter, Manager, RunEvent};
 
 use crate::progress::StatusDto;
@@ -62,6 +63,9 @@ fn main() {
             commands::tag_suggestions,
             commands::review_session,
             commands::finish_review,
+            commands::quick_tag,
+            commands::close_quick_tag,
+            commands::search_instead,
         ])
         .setup(|app| setup(app).map_err(Into::into))
         .build(tauri::generate_context!());
@@ -95,6 +99,7 @@ fn setup(app: &mut tauri::App) -> Result<(), String> {
     // read) are opened after it reports ready.
     let publisher = handle.clone();
     let opener = handle.clone();
+    let spotter = handle.clone();
     let overrides = settings.game_overrides.clone();
     let started = indexer::start(
         data_dir.join("lakta.db"),
@@ -108,6 +113,7 @@ fn setup(app: &mut tauri::App) -> Result<(), String> {
             let _ = publisher.emit_to("main", "status", &status);
         },
         move |id| review::open_soon(&opener, Some(id), false),
+        move |id| quicktag::taken_in_game(&spotter, id),
     )?;
     let open =
         || Searcher::open(&data_dir.join("lakta.db"), WindowsClock).map_err(|e| e.to_string());
@@ -134,6 +140,10 @@ fn setup(app: &mut tauri::App) -> Result<(), String> {
         windows_build: system::windows_build().unwrap_or(u32::MAX),
         shortcut: Mutex::new(Shortcut::default()),
         shown_at: Mutex::new(None),
+        last_shot: Mutex::new(None),
+        quick_shot: Mutex::new(None),
+        quick_return: Mutex::new(0),
+        hint: hint::Hint::new(),
         settings: Mutex::new(settings),
         data_dir,
     });

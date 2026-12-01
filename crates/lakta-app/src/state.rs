@@ -43,6 +43,14 @@ pub struct AppState {
     /// When the search window was last shown, to tell its own focus
     /// changes from a click outside.
     pub shown_at: Mutex<Option<Instant>>,
+    /// The last screenshot taken in a game and when, for the hotkey.
+    pub last_shot: Mutex<Option<(i64, Instant)>>,
+    /// The screenshot the quick-tag box was opened for.
+    pub quick_shot: Mutex<Option<i64>>,
+    /// The window that had the focus when the quick-tag box opened (0: none).
+    pub quick_return: Mutex<isize>,
+    /// The in-game hint window, if Windows made one.
+    pub hint: Option<lakta_windows::hint::Hint>,
 }
 
 impl AppState {

@@ -60,6 +60,7 @@ pub fn start(
     game_overrides: HashMap<String, bool>,
     publish: impl Fn(StatusDto) + Send + 'static,
     review: impl Fn(i64) + Send + 'static,
+    taken: impl Fn(i64) + Send + 'static,
 ) -> Result<Started, String> {
     let (ready_tx, ready_rx) = channel::<Result<Started, String>>();
     let (controls, control_rx) = channel();
@@ -75,6 +76,7 @@ pub fn start(
                 &ready_tx,
                 &publish,
                 Box::new(review),
+                Box::new(taken),
             );
         })
         .map_err(|error| error.to_string())?;
@@ -96,6 +98,7 @@ fn thread_main(
     ready: &Sender<Result<Started, String>>,
     publish: &dyn Fn(StatusDto),
     review: Box<dyn Fn(i64) + Send>,
+    taken: Box<dyn Fn(i64) + Send>,
 ) {
     // The engine only decides and stores; OCR runs on the workers.
     let engine = match WindowsRecognizer::new(&[])
@@ -185,6 +188,7 @@ fn thread_main(
         window_rx,
         _tracker: tracker.ok(),
         review,
+        taken,
         error: None,
     };
     run.go(&mut folders, publish);
@@ -214,6 +218,8 @@ struct Loop {
     _tracker: Option<ForegroundTracker>,
     /// Told of each session that ended with screenshots to review.
     review: Box<dyn Fn(i64) + Send>,
+    /// Told of each screenshot recorded while a game is in front.
+    taken: Box<dyn Fn(i64) + Send>,
     /// Set when a database write failed; cleared by the next success.
     error: Option<String>,
 }
@@ -312,9 +318,13 @@ impl Loop {
                         self.error = None;
                     }
                     for outcome in &outcomes {
-                        if let Outcome::Failed { path, message } = outcome {
-                            // The file's name only, never what is in it.
-                            eprintln!("failed: {} ({message})", file_name(path));
+                        match outcome {
+                            Outcome::Failed { path, message } => {
+                                // The file's name only, never what is in it.
+                                eprintln!("failed: {} ({message})", file_name(path));
+                            }
+                            Outcome::TakenInGame { id } => (self.taken)(*id),
+                            _ => {}
                         }
                     }
                 }

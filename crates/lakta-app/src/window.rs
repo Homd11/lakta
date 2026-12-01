@@ -17,7 +17,7 @@ const HEIGHT: f64 = 600.0;
 
 /// Focus changes this soon after showing are the window taking the
 /// foreground, not the user clicking elsewhere.
-const FOCUS_SETTLE: Duration = Duration::from_millis(250);
+pub(crate) const FOCUS_SETTLE: Duration = Duration::from_millis(250);
 
 /// Shows the search window from any thread. Window creation must not run on
 /// the main thread's event handlers (it can deadlock on Windows), so this
@@ -150,7 +150,7 @@ fn disable_browser_keys(webview: &tauri::webview::PlatformWebview) {
 
 /// Moves the window to the monitor with the mouse cursor: centred, its top
 /// at a fifth of the work area's height.
-fn place(app: &AppHandle, window: &WebviewWindow) {
+pub(crate) fn place(app: &AppHandle, window: &WebviewWindow) {
     let (Ok(cursor), Ok(monitors)) = (app.cursor_position(), app.available_monitors()) else {
         return;
     };

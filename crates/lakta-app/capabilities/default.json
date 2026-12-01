@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "What the search window may ask of Tauri itself: listen to our events and drag the window by its search row. Our own commands need no entry.",
-  "windows": ["main", "review"],
+  "windows": ["main", "review", "quicktag"],
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",

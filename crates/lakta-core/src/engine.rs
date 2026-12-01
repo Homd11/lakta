@@ -3372,6 +3372,33 @@ mod tests {
     }
 
     #[test]
+    fn the_quick_tag_box_gets_a_waiting_screenshot_with_its_tags() {
+        let dir = TempDir::new("lakta-engine-quicktag-shot");
+        let db = dir.join("lakta.db");
+        let disk = FakeDisk::default();
+        disk.put_ms(SNIP, 4000, BASE);
+        let clock = StepClock(Rc::new(Cell::new(BASE)));
+        let engine = Engine::open(&db, FakeOcr::new(&["en-US"]), clock)
+            .unwrap()
+            .with_probe(disk);
+        engine.window_changed(game_win(BASE - 5000, "arena.exe", 42, true));
+        engine.file_changed(Path::new(SNIP)).unwrap();
+        let outcomes = engine.process_due().unwrap();
+        let [Outcome::TakenInGame { id }] = outcomes.as_slice() else {
+            panic!("{outcomes:?}");
+        };
+        let tagger = Tagger::open(&db).unwrap();
+        tagger.add(&[*id], "Win").unwrap();
+
+        let shot = tagger.shot(*id).unwrap().unwrap();
+
+        assert_eq!(shot.path, PathBuf::from(SNIP));
+        assert_eq!(shot.app.as_deref(), Some("Arena"));
+        assert_eq!(shot.tags, vec!["Win"]);
+        assert_eq!(tagger.shot(*id + 100).unwrap(), None);
+    }
+
+    #[test]
     fn a_session_ends_when_its_process_is_gone_with_its_screenshots_linked() {
         let live = live_reading_snip();
         live.engine

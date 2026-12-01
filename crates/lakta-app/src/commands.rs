@@ -408,6 +408,25 @@ pub async fn reveal_file(state: State<'_, AppState>, id: i64) -> Result<(), Stri
 }
 
 #[tauri::command]
+pub async fn quick_tag(
+    state: State<'_, AppState>,
+) -> Result<Option<crate::quicktag::QuickTagDto>, String> {
+    crate::quicktag::current(&state)
+}
+
+#[tauri::command]
+pub async fn close_quick_tag(app: tauri::AppHandle) -> Result<(), String> {
+    crate::quicktag::close(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn search_instead(app: tauri::AppHandle) -> Result<(), String> {
+    crate::quicktag::search_instead(&app);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn hide_window(app: tauri::AppHandle) -> Result<(), String> {
     window::hide(&app);
     Ok(())
