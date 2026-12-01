@@ -167,6 +167,8 @@ pub struct Engine<R> {
     in_game: std::cell::Cell<bool>,
     /// The process of the game in front, so its exit ends the pause.
     game_pid: std::cell::Cell<Option<u32>>,
+    /// Rows recorded while in a game, waiting for `next_job` to report them.
+    taken_in_game: std::cell::Cell<Vec<i64>>,
     /// The user's per-app game choices, exe names in lower case.
     game_overrides: RefCell<std::collections::HashMap<String, bool>>,
 }
@@ -300,6 +302,7 @@ impl<R: TextRecognizer> Engine<R> {
             windows: RefCell::default(),
             in_game: std::cell::Cell::default(),
             game_pid: std::cell::Cell::default(),
+            taken_in_game: std::cell::Cell::default(),
             game_overrides: RefCell::default(),
         })
     }
@@ -3309,6 +3312,60 @@ mod tests {
         assert_eq!(paths(&hits), vec![SNIP]);
         let shot = searcher.screenshot(hits[0].id).unwrap().unwrap();
         assert_eq!(shot.path, PathBuf::from(SNIP));
+    }
+
+    #[test]
+    fn a_screenshot_taken_in_game_is_reported_once_with_its_id() {
+        let live = live_reading_snip();
+        live.engine
+            .window_changed(game_win(BASE - 5000, "arena.exe", 42, true));
+        live.disk.put_ms(SNIP, 4000, BASE);
+        live.engine.file_changed(Path::new(SNIP)).unwrap();
+        let outcomes = only(live.run_for(5000));
+
+        let id = id_of(&live.engine, SNIP);
+        assert_eq!(outcomes, vec![Outcome::TakenInGame { id }]);
+    }
+
+    #[test]
+    fn a_screenshot_taken_outside_a_game_is_not_reported_as_taken_in_game() {
+        let live = live_reading_snip();
+        live.disk.put_ms(SNIP, 4000, BASE);
+        live.engine.file_changed(Path::new(SNIP)).unwrap();
+        let outcomes = only(live.run_for(5000));
+
+        assert!(
+            outcomes
+                .iter()
+                .all(|outcome| !matches!(outcome, Outcome::TakenInGame { .. })),
+            "{outcomes:?}"
+        );
+    }
+
+    #[test]
+    fn the_quick_tag_box_can_read_and_tag_a_screenshot_still_waiting_for_its_text() {
+        let dir = TempDir::new("lakta-engine-quicktag");
+        let db = dir.join("lakta.db");
+        let disk = FakeDisk::default();
+        disk.put_ms(SNIP, 4000, BASE);
+        let clock = StepClock(Rc::new(Cell::new(BASE)));
+        let engine = Engine::open(&db, FakeOcr::new(&["en-US"]), clock)
+            .unwrap()
+            .with_probe(disk);
+        engine.window_changed(game_win(BASE - 5000, "arena.exe", 42, true));
+        engine.file_changed(Path::new(SNIP)).unwrap();
+        let outcomes = engine.process_due().unwrap();
+        let [Outcome::TakenInGame { id }] = outcomes.as_slice() else {
+            panic!("{outcomes:?}");
+        };
+
+        let searcher = Searcher::open(&db, fixed_clock()).unwrap();
+        assert_eq!(searcher.screenshot(*id).unwrap().unwrap().path, PathBuf::from(SNIP));
+        let tagger = Tagger::open(&db).unwrap();
+        assert_eq!(tagger.suggestions(*id).unwrap(), Vec::<String>::new());
+        let added = tagger.add(&[*id], "Win").unwrap();
+        assert_eq!(added, vec![(*id, vec!["Win".to_owned()])]);
+        assert_eq!(tagger.suggestions(*id).unwrap(), vec!["Win"]);
     }
 
     #[test]

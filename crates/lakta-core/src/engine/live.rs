@@ -89,6 +89,9 @@ pub enum Outcome {
     /// A game's process exited and its session ended. Only sessions with
     /// screenshots are reported (`Engine::processes_alive`), for the review.
     GameSessionEnded { id: i64, screenshots: usize },
+    /// A screenshot appeared while a game was in front and was recorded, not
+    /// yet read. `id` is its row, for the in-game hint and the quick-tag box.
+    TakenInGame { id: i64 },
 }
 
 /// Pending work, keyed by lower-cased path (Windows paths ignore case).
@@ -328,6 +331,9 @@ impl<R: TextRecognizer> Engine<R> {
     pub fn next_job(&self) -> Result<Next> {
         let now = self.clock.monotonic_millis();
         let mut next = Next::default();
+        for id in self.taken_in_game.take() {
+            next.outcomes.push(Outcome::TakenInGame { id });
+        }
         while let Some(key) = self.pick_due(now) {
             let Some(task) = self.queue.borrow_mut().remove(&key) else {
                 continue;

@@ -633,6 +633,7 @@ fn report(outcome: &Outcome) {
         Outcome::GameSessionEnded { id, screenshots } => {
             println!("game session {id} ended: {screenshots} screenshots");
         }
+        Outcome::TakenInGame { id } => println!("taken in game: #{id}"),
     }
 }
 

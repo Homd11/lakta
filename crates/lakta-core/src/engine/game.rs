@@ -240,6 +240,9 @@ impl<R: TextRecognizer> Engine<R> {
             self.link_session(id, exe, captured_at)?;
         }
         tx.commit()?;
+        let mut taken = self.taken_in_game.take();
+        taken.push(id);
+        self.taken_in_game.set(taken);
         Ok(())
     }
 }
