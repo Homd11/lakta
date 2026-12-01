@@ -7,8 +7,10 @@
 pub mod clipboard;
 mod com;
 pub mod files;
+pub mod focus;
 pub mod folders;
 pub mod foreground;
+pub mod hint;
 pub mod hotkey;
 pub mod ocr;
 pub mod processes;
