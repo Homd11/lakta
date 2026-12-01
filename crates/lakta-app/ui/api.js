@@ -41,12 +41,20 @@
 //            given) and closes the review window. The tags themselves are
 //            saved with addTag/removeTag first.
 //
+//   quickTag() -> { shot: Hit (with tags), suggestions: ["Ace", ...] } | null
+//            the screenshot the hotkey opened the quick-tag box for (taken in
+//            a game in the last minute); null when it has been moved or deleted
+//   closeQuickTag() -> hides the quick-tag box and gives the focus back to
+//            the window that had it (the game)
+//   searchInstead() -> hides the quick-tag box and shows the search window
+//
 //   copyImage(id), copyText(id), openFile(id), revealFile(id)
 //            -> resolve when done; reject with "missing" (the file was moved
 //               or deleted), "busy" (another app holds the clipboard) or
 //               another message. They act on indexed screenshots only.
 //
-//   Events: "status" (payload: status()), "shown" (the window was shown again).
+//   Events: "status" (payload: status()), "shown" (the window was shown again),
+//           "quick-tag" (the quick-tag box was shown again: read quickTag()).
 
 function tauriApi(tauri) {
   const { invoke } = tauri.core;
@@ -64,6 +72,9 @@ function tauriApi(tauri) {
     tagSuggestions: (id) => invoke("tag_suggestions", { id }),
     reviewSession: (id) => invoke("review_session", { id }),
     finishReview: (id, saved) => invoke("finish_review", { id, saved }),
+    quickTag: () => invoke("quick_tag"),
+    closeQuickTag: () => invoke("close_quick_tag"),
+    searchInstead: () => invoke("search_instead"),
     copyImage: (id) => invoke("copy_image", { id }),
     copyText: (id) => invoke("copy_text", { id }),
     openFile: (id) => invoke("open_file", { id }),
@@ -74,6 +85,7 @@ function tauriApi(tauri) {
     hide: () => invoke("hide_window"),
     onStatus: (callback) => listen("status", (event) => callback(event.payload)),
     onShown: (callback) => listen("shown", () => callback()),
+    onQuickTag: (callback) => listen("quick-tag", () => callback()),
   };
 }
 

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lakta</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="quicktag.css">
+  <script type="module" src="quicktag.js"></script>
+</head>
+<body>
+  <div class="quick">
+    <section class="quick-body" data-tauri-drag-region>
+      <div class="quick-picture"><img id="thumb" alt="" decoding="async" draggable="false"></div>
+      <div class="quick-main">
+        <div class="quick-heading" data-tauri-drag-region>
+          <h1 id="title" class="quick-title"></h1>
+          <p id="from" class="quick-from"></p>
+        </div>
+        <div id="tags" class="quick-tags"></div>
+        <div class="quick-adding">
+          <input id="new-tag" class="tag-field" type="text" dir="auto" maxlength="40" spellcheck="false" autocomplete="off">
+          <div id="offers" class="quick-offers"></div>
+        </div>
+        <p id="message" class="quick-message" role="status"></p>
+      </div>
+    </section>
+    <footer class="quick-foot">
+      <ul id="keys" class="keys"></ul>
+      <button id="search-instead" class="text-button" type="button"></button>
+    </footer>
+  </div>
+</body>
+</html>

@@ -81,5 +81,15 @@
   "review.saveFailed": "Couldn't save the tags. Try again.",
   "review.empty.title": "No game screenshots to tag",
   "review.empty.body": "Screenshots you take while playing show up here after the game closes.",
-  "tray.review": "Tag recent game screenshots"
+  "tray.review": "Tag recent game screenshots",
+  "quick.windowTitle": "Tag screenshot",
+  "quick.title": "Tag this screenshot",
+  "quick.from": "{app}, {when}",
+  "quick.keys.add": "Add tag",
+  "quick.keys.back": "Back to the game",
+  "quick.keys.search": "Search instead",
+  "quick.gone": "This screenshot was moved or deleted.",
+  "quick.saveFailed": "Couldn't save the tag. Try again.",
+  "hint.saved": "Screenshot saved",
+  "hint.tag": "{hotkey} to tag it"
 }

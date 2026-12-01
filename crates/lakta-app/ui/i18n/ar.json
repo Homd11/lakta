@@ -89,5 +89,15 @@
   "review.saveFailed": "تعذّر حفظ الوسوم. حاول مرة أخرى.",
   "review.empty.title": "لا توجد لقطات لعب لوسمها",
   "review.empty.body": "تظهر هنا اللقطات التي تأخذها أثناء اللعب بعد إغلاق اللعبة.",
-  "tray.review": "وسم لقطات اللعب الأخيرة"
+  "tray.review": "وسم لقطات اللعب الأخيرة",
+  "quick.windowTitle": "وسم لقطة",
+  "quick.title": "ضع وسمًا لهذه اللقطة",
+  "quick.from": "{app}، {when}",
+  "quick.keys.add": "إضافة الوسم",
+  "quick.keys.back": "العودة إلى اللعبة",
+  "quick.keys.search": "البحث بدلًا من ذلك",
+  "quick.gone": "نُقلت هذه اللقطة أو حُذفت.",
+  "quick.saveFailed": "تعذّر حفظ الوسم. حاول مرة أخرى.",
+  "hint.saved": "حُفظت اللقطة",
+  "hint.tag": "{hotkey} لوسمها"
 }

@@ -293,6 +293,48 @@ first, so they can be tagged in one go.
   or none, `Enter` in the field adds the tag, `Ctrl+Enter` saves, and `Esc`
   skips.
 
+## Quick tag
+
+The hotkey, pressed while a game is in front and within 60 seconds of a
+screenshot taken in it, opens this small box (520 × 220) for that screenshot
+instead of search. At any other time the hotkey opens search as always.
+
+- **Window:** frameless with rounded corners like the search window, centred
+  on the game's monitor, not in the taskbar. Created on first use, then hidden
+  and kept, like the search window.
+- **Body** (`--raised`): the picture (136px wide, contain, on `--card`) at the
+  start. Next to it: "Tag this screenshot", then "Arena, Today at 8:10 PM" in
+  `--pencil`, its tags as removable chips, then the "Add a tag" field with up
+  to five `+` suggestions (the tags used most with this game).
+- **Each tag is saved the moment it's added** (Enter or a suggestion), and a
+  removed one at once too. There is no Save button.
+- **Footer** (`--sheet`): `Enter` Add tag, `Esc` Back to the game. At the end,
+  a "`Ctrl+F` Search instead" text button.
+- **Keys:** `Enter` adds the typed tag; with nothing typed it closes. `Esc`
+  closes. `Ctrl+F` hides the box and opens search. Closing gives the focus
+  back to the game.
+- **Gone:** if the screenshot was moved or deleted, it says "This screenshot
+  was moved or deleted." and the field is hidden.
+
+## In-game hint
+
+For 3 seconds after each screenshot taken in a game, a small notice says it
+was saved and how to tag it.
+
+- **A native window, not a page:** it never takes the focus, clicks pass
+  through it, it's always on top, and it has no taskbar entry.
+- **Where:** the bottom end corner of the game's monitor (bottom right, or
+  bottom left in Arabic), 24px from the edges, where game launchers show their
+  own screenshot notices.
+- **What:** the camera glyph (Segoe Fluent Icons E722) in `--ink`, then
+  "Screenshot saved" in `--graphite` and, below it, "Win+Shift+F to tag it"
+  in `--pencil`, with the hotkey as set. `--raised` background, a 1px
+  `--line` border and Windows 11 rounded corners, light or dark like Windows.
+- **When:** a second screenshot within the 3 seconds restarts them. No hint
+  when the hotkey isn't registered (it would name a key that does nothing), and
+  none when it's turned off (`"gameHint": false` in settings.json; the
+  Settings window gets the switch).
+
 ## Motion
 
 The window appears at once, with no fade or slide, because it is answering a

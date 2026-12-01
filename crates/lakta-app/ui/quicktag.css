@@ -1,0 +1,129 @@
+/* The quick-tag box: opened by the hotkey just after a screenshot taken in a
+   game. Shares tokens and components (tags, the tag field, keys) with
+   styles.css; see DESIGN.md, "Quick tag". */
+
+.quick {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  height: 100vh;
+  background: var(--raised);
+}
+
+.quick-body {
+  display: grid;
+  grid-template-columns: 136px minmax(0, 1fr);
+  gap: 16px;
+  padding: 16px 18px 12px;
+  min-height: 0;
+}
+
+.quick-picture {
+  position: relative;
+  align-self: start;
+  aspect-ratio: 16 / 10;
+  border-radius: 6px;
+  background: var(--card);
+  overflow: hidden;
+}
+
+.quick-picture::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--edge);
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.quick-picture img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  -webkit-user-drag: none;
+}
+
+.quick-main {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+  /* Many tags and a message at once: scroll rather than cut off. */
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.quick-title {
+  margin: 0;
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 600;
+}
+
+.quick-from {
+  margin: 0;
+  overflow: hidden;
+  color: var(--pencil);
+  font-size: var(--meta-size);
+  line-height: var(--meta-line);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Its tags so far: at most two rows, then they scroll. */
+.quick-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 52px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.quick-tags:empty { display: none; }
+
+.quick-adding {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.quick-adding[hidden] { display: none; }
+
+.quick-adding .tag-field { flex: 0 1 170px; }
+
+.quick-offers {
+  display: contents;
+}
+
+.quick-message {
+  margin: 0;
+  color: var(--graphite);
+  font-size: var(--meta-size);
+}
+
+.quick-message:empty { display: none; }
+
+/* ---- Footer: the keys, and the way to search instead ---- */
+
+.quick-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  height: 36px;
+  padding-inline: 14px;
+  border-block-start: 1px solid var(--line);
+  background: var(--sheet);
+  color: var(--pencil);
+  font-size: var(--key-size);
+  line-height: var(--key-line);
+}
+
+.quick-foot .text-button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}

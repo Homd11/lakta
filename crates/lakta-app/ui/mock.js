@@ -781,6 +781,14 @@ export async function createMock(params) {
       };
     },
     finishReview: async () => {},
+    // The newest screenshot, as if just taken in "Arena".
+    quickTag: async () => {
+      if (params.has("gone")) return null;
+      const { words, lines, ...shot } = library[0];
+      return { shot: { ...shot, app: "Arena", tags: [...shot.tags] }, suggestions: ["Ace", "Clutch", "Ranked", "Funny", "Bug"] };
+    },
+    closeQuickTag: async () => {},
+    searchInstead: async () => {},
     resume: async () => {
       status.state = "reading";
       publish();
@@ -794,5 +802,6 @@ export async function createMock(params) {
     revealFile: async () => fail(),
     onStatus: (listener) => listeners.push(listener),
     onShown: () => {},
+    onQuickTag: () => {},
   };
 }
