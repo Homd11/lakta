@@ -41,6 +41,15 @@ pub fn preferred_languages() -> Result<Vec<String>> {
         .collect())
 }
 
+/// A language's name as Windows shows it, in the Windows display language
+/// (for example "Arabic (Saudi Arabia)").
+pub fn language_name(tag: &str) -> Result<String> {
+    com::ensure();
+    Ok(Language::CreateLanguage(&HSTRING::from(tag))?
+        .DisplayName()?
+        .to_string_lossy())
+}
+
 /// The largest width or height the OCR engine accepts, in pixels.
 pub fn max_image_dimension() -> Result<u32> {
     com::ensure();

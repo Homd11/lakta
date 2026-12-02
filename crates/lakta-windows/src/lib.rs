@@ -4,6 +4,7 @@
 //! decisions live in `lakta-core`. Everything here is Windows-only.
 #![cfg(windows)]
 
+pub mod autostart;
 pub mod clipboard;
 mod com;
 pub mod files;
@@ -13,6 +14,7 @@ pub mod foreground;
 pub mod hint;
 pub mod hotkey;
 pub mod ocr;
+pub mod picker;
 pub mod processes;
 pub mod shell;
 pub mod system;

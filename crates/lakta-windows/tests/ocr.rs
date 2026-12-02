@@ -290,3 +290,13 @@ fn accepts_relative_paths() {
 
     assert!(output.unwrap().text.contains("RELATIVE"));
 }
+
+#[test]
+fn every_installed_language_has_a_display_name_that_is_not_its_tag() {
+    for tag in ocr::installed_languages().unwrap() {
+        let name = ocr::language_name(&tag).unwrap();
+
+        assert!(!name.is_empty(), "no name for {tag}");
+        assert_ne!(name, tag);
+    }
+}
