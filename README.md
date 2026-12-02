@@ -7,6 +7,11 @@ with the OCR built into Windows, keeps the text in a small local database, and
 searches it in English and Arabic. It lives in the tray and opens with a
 hotkey.
 
+![Typing "invoice" in Lakta's search window: every screenshot that contains the word appears, with the word marked in yellow on the screenshot itself](docs/images/demo-search.gif)
+
+[Watch the 26-second video](docs/images/lakta-demo.mp4). The screenshots in
+these demos are made-up sample data.
+
 ## Download
 
 **[Download Lakta for Windows](https://github.com/Homd11/lakta/releases/latest/download/Lakta_0.1.0_x64-setup.exe)**
@@ -24,11 +29,17 @@ The first time, Lakta reads the screenshots you already have in the
 background; with thousands, that takes a few minutes. New screenshots are read
 first. Older versions are on the [Releases page](https://github.com/Homd11/lakta/releases).
 
-![The search window, showing screenshots that contain the word "invoice"](docs/images/search.png)
+## See it
 
-![The search window in Arabic, dark theme](docs/images/search-ar.png)
+In Arabic, right to left: a search for «الفاتورة» (the invoice) finds it in a
+chat and on a receipt.
 
-![Reviewing the screenshots taken during a game, to tag them](docs/images/review.png)
+![The search window in Arabic, finding the word الفاتورة in screenshots of a chat and a receipt](docs/images/demo-arabic.gif)
+
+After a game, its screenshots open together. Leave some out and tag the rest
+in one go.
+
+![The tag review after a game: two screenshots are left out, and the tag Ranked is added to the other five at once](docs/images/demo-review.gif)
 
 ![The Settings window](docs/images/settings.png)
 
