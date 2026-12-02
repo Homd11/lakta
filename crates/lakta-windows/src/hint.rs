@@ -19,7 +19,6 @@ use windows::Win32::Graphics::Gdi::{
     SetBkMode, SetTextColor, TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
@@ -32,7 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
-use crate::window_frame::round_corners;
+use crate::window_frame::{apps_use_light_theme, round_corners};
 
 /// How long the notice stays, in milliseconds.
 const SHOWN_MS: u32 = 3000;
@@ -505,26 +504,6 @@ fn font_installed(face: &str) -> bool {
         ReleaseDC(None, hdc);
     }
     present
-}
-
-/// Whether Windows apps are set to the light theme (the default when the
-/// value can't be read).
-fn apps_use_light_theme() -> bool {
-    let mut value = 1u32;
-    let mut size = size_of::<u32>() as u32;
-    // SAFETY: `value` and `size` are valid for the call.
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
-            w!("AppsUseLightTheme"),
-            RRF_RT_REG_DWORD,
-            None,
-            Some(std::ptr::from_mut(&mut value).cast()),
-            Some(&mut size),
-        )
-    };
-    status.is_err() || value != 0
 }
 
 fn paint(hwnd: HWND) {
