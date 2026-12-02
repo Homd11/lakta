@@ -693,6 +693,37 @@ export async function createMock(params) {
   library.sort((a, b) => b.capturedAt - a.capturedAt);
 
   const lang = params.get("lang") ?? "en-US";
+  // Made-up settings for the Settings window. ?hotkeyTaken, ?env and ?noOcr
+  // show those states.
+  const settings = {
+    hotkey: "Win+Shift+F",
+    hotkeyWorks: !params.has("hotkeyTaken"),
+    keepWindowReady: true,
+    gameHint: true,
+    startWithWindows: false,
+    language: "auto",
+    folders: [
+      { path: "C:\\Users\\Sam\\Pictures\\Screenshots", found: true },
+      { path: "C:\\Users\\Sam\\Videos\\Captures", found: true },
+      { path: "E:\\Old shots", found: false },
+    ],
+    skipped: [],
+    foldersFromEnv: params.has("env"),
+    ocr: params.has("noOcr")
+      ? []
+      : [
+          { tag: "en-US", name: "English (United States)", on: true },
+          { tag: "ar-SA", name: "Arabic (Saudi Arabia)", on: true },
+        ],
+    games: [
+      { exe: "Arena.exe", app: "Arena", choice: "auto" },
+      { exe: "ChessTactics.exe", app: "Chess Tactics", choice: "game" },
+      { exe: "Discord.exe", app: "Discord", choice: "notGame" },
+      { exe: "obs64.exe", app: "OBS Studio", choice: "auto" },
+    ],
+    screenshots: 5885,
+    restartNeeded: false,
+  };
   let status = {
     state: params.get("status") ?? (params.has("empty") ? "idle" : "reading"),
     done: params.has("first") ? 0 : 4681,
@@ -788,6 +819,45 @@ export async function createMock(params) {
       return { shot: { ...shot, app: "Arena", tags: [...shot.tags] }, suggestions: ["Ace", "Clutch", "Ranked", "Funny", "Bug"] };
     },
     closeQuickTag: async () => {},
+    removeFromSearch: async (id) => {
+      const index = library.findIndex((item) => item.id === id);
+      if (index >= 0) library.splice(index, 1);
+    },
+    getSettings: async () => structuredClone(settings),
+    setSetting: async (name, value) => {
+      if (name === "ocrLanguages") for (const language of settings.ocr) language.on = value.includes(language.tag);
+      else if (name === "gameChoice") settings.games.find((game) => game.exe === value.exe).choice = value.choice;
+      else settings[name] = value;
+      if (name === "language") settings.restartNeeded = true;
+      return structuredClone(settings);
+    },
+    // Win+Shift+K stands in for a shortcut another app has.
+    setHotkey: async (label) => {
+      if (label === "Win+Shift+K") throw "taken";
+      Object.assign(settings, { hotkey: label, hotkeyWorks: true });
+      return structuredClone(settings);
+    },
+    addFolder: async () => {
+      settings.folders.push({ path: "D:\\Games\\Captures", found: true });
+      return structuredClone(settings);
+    },
+    removeFolder: async (path) => {
+      settings.folders = settings.folders.filter((folder) => folder.path !== path);
+      return structuredClone(settings);
+    },
+    skipFolder: async () => {
+      settings.skipped.push({ path: "C:\\Users\\Sam\\Pictures\\Screenshots\\Work", found: true });
+      return structuredClone(settings);
+    },
+    unskipFolder: async (path) => {
+      settings.skipped = settings.skipped.filter((folder) => folder.path !== path);
+      return structuredClone(settings);
+    },
+    clearIndex: async () => {
+      settings.screenshots = 0;
+      return structuredClone(settings);
+    },
+    restartApp: async () => {},
     searchInstead: async () => {},
     resume: async () => {
       status.state = "reading";

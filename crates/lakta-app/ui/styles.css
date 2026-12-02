@@ -586,6 +586,16 @@ body {
 
 .ocr-text.empty-text { color: var(--pencil); flex-grow: 0; cursor: default; }
 
+/* Quiet, at the end of the pane: it's rarely needed. */
+.remove-shot {
+  align-self: start;
+  margin-inline: 0;
+  color: var(--pencil);
+  font-size: var(--key-size);
+}
+
+.remove-shot:hover { color: var(--graphite); }
+
 mark {
   background: var(--marker);
   color: var(--on-marker);

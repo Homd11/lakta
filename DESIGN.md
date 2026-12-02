@@ -335,6 +335,47 @@ was saved and how to tag it.
   none when it's turned off (`"gameHint": false` in settings.json; the
   Settings window gets the switch).
 
+## Settings window
+
+Opened from the tray's Settings item (760 × 560, min 600 × 440). A normal
+window with Windows' own title bar, in the taskbar, destroyed when closed.
+
+- **Sections** down the start side on `--sheet` (200px): General, Folders,
+  Text recognition, Games, Index, each with its Fluent glyph. The open one is
+  `--raised` with Windows 11's short `--ink` bar at its start edge. Up and
+  Down move between them.
+- **The open section** on `--canvas`, at most 680px wide: its name (20px),
+  then groups of rows. A row is `--raised` with a 1px `--line` border and
+  6px corners: the setting and one line on what it does at the start, its
+  control at the end. A message about a row (saved, taken, a warning) goes
+  under it, inside the row.
+- **Every change is saved at once.** There's no Save button. The interface
+  language needs a restart: a bar on top says "Some changes take effect when
+  Lakta restarts." with a Restart Lakta button.
+- **Controls:** on/off switches drawn like Windows 11's (the on state filled
+  `--ink`); a three-way choice (Automatic, Game, Not a game) as a segmented
+  control whose chosen part is raised with `--ink` text; Windows' own
+  dropdowns, styled flat.
+- **Shortcut:** Win, Ctrl, Alt and Shift as keycaps that toggle, a dropdown for
+  the key (A to Z, 0 to 9, F1 to F12), and "Use this shortcut". Picking keys
+  can't be done by pressing them, since Windows keeps many Win combinations
+  to itself. Without Win it warns; without Win, Ctrl or Alt it won't save.
+  Another app holding it says so in the row.
+- **Folders:** the watched folders and the skipped ones as rows of paths
+  (a long path ends in an ellipsis; the whole path is in its tooltip), each
+  with a text button, and an "Add a folder" /
+  "Skip a folder" button under each list, which opens Windows' folder picker.
+- **Index:** how many screenshots can be searched, and "Clear and rebuild"
+  with a second step in the row that says the tags go too.
+
+## Remove from search
+
+At the end of the search window's preview, a quiet `--pencil` text button,
+"Remove from search". The first click turns it into "Click again to remove it
+from search" for 4 seconds; the second removes it, and the footer says
+"Removed from search. The file wasn't touched." Lakta never reads that file
+again. Delete is not used: in the search box it deletes the next character.
+
 ## Motion
 
 The window appears at once, with no fade or slide, because it is answering a

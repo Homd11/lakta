@@ -504,8 +504,53 @@ function renderPreview() {
     el("p", { class: "folder", title: hit.path }, [el("bdi", { text: shortFolder(hit.folder) })]),
   ]);
   const text = el("p", { class: "ocr-text", dir: "auto" });
-  ui.preview.replaceChildren(frame, meta, tagsNode(hit), text);
+  ui.preview.replaceChildren(frame, meta, tagsNode(hit), text, removeNode(hit));
   loadText(hit, text);
+}
+
+// ---- Removing one screenshot from search (the file stays) ----
+
+let removeArmed = null;
+let removeTimer;
+
+/** "Remove from search": the first click asks, a second within 4 s removes. */
+function removeNode(hit) {
+  const node = el("button", {
+    class: "text-button remove-shot",
+    type: "button",
+    text: t(removeArmed === hit.id ? "preview.removeConfirm" : "preview.remove"),
+  });
+  node.addEventListener("click", () => removeShot(hit, node));
+  return node;
+}
+
+async function removeShot(hit, node) {
+  clearTimeout(removeTimer);
+  if (removeArmed !== hit.id) {
+    removeArmed = hit.id;
+    node.textContent = t("preview.removeConfirm");
+    removeTimer = setTimeout(() => {
+      removeArmed = null;
+      node.textContent = t("preview.remove");
+    }, 4000);
+    return;
+  }
+  removeArmed = null;
+  try {
+    await api.removeFromSearch(hit.id);
+  } catch {
+    showMessage(t("failed.remove"));
+    node.textContent = t("preview.remove");
+    return;
+  }
+  const index = hits.indexOf(hit);
+  if (index >= 0) hits.splice(index, 1);
+  selected = Math.min(selected, hits.length - 1);
+  renderResults();
+  renderEmpty();
+  renderPreview();
+  renderCount();
+  showMessage(t("preview.removed"));
 }
 
 // ---- Tags ----

@@ -48,6 +48,36 @@
 //            the window that had it (the game)
 //   searchInstead() -> hides the quick-tag box and shows the search window
 //
+//   removeFromSearch(id) -> takes one screenshot out of search for good (the
+//            file is untouched and isn't read again); rejects on failure
+//
+//   Settings window (each call that changes something resolves to the whole
+//   Settings afterwards):
+//   getSettings() -> Settings
+//   setSetting(name, value) -> Settings   name is one of keepWindowReady,
+//            gameHint, startWithWindows (booleans), language ("auto" | "en" |
+//            "ar"), ocrLanguages (the tags turned on), gameChoice ({ exe,
+//            choice: "auto" | "game" | "notGame" })
+//   setHotkey(label) -> Settings   registers "Win+Shift+F" and the like at once;
+//            rejects "taken" (another app has it) or "invalid"
+//   addFolder(), skipFolder() -> Settings   ask for a folder with the Windows
+//            folder picker; unchanged when it's cancelled
+//   removeFolder(path), unskipFolder(path) -> Settings
+//   clearIndex() -> Settings   forgets all text and tags, then reads again
+//   restartApp()   restarts Lakta (the settings needing it say so)
+//
+//   Settings = { hotkey: "Win+Shift+F", hotkeyWorks,
+//                keepWindowReady, gameHint, startWithWindows,
+//                language: "auto" | "en" | "ar",
+//                folders: [{ path, found }], skipped: [{ path, found }],
+//                foldersFromEnv,     true when LAKTA_FOLDERS sets them (read-only)
+//                ocr: [{ tag: "ar-SA", name, on }],   installed languages, named
+//                                    in the Windows display language
+//                games: [{ exe, app, choice }],   apps seen in game sessions or
+//                                    screenshots, and any with a choice
+//                screenshots,        how many can be searched
+//                restartNeeded }     a change waits for a restart
+//
 //   copyImage(id), copyText(id), openFile(id), revealFile(id)
 //            -> resolve when done; reject with "missing" (the file was moved
 //               or deleted), "busy" (another app holds the clipboard) or
@@ -75,6 +105,16 @@ function tauriApi(tauri) {
     quickTag: () => invoke("quick_tag"),
     closeQuickTag: () => invoke("close_quick_tag"),
     searchInstead: () => invoke("search_instead"),
+    removeFromSearch: (id) => invoke("remove_from_search", { id }),
+    getSettings: () => invoke("get_settings"),
+    setSetting: (name, value) => invoke("set_setting", { name, value }),
+    setHotkey: (label) => invoke("set_hotkey", { label }),
+    addFolder: () => invoke("add_folder"),
+    removeFolder: (path) => invoke("remove_folder", { path }),
+    skipFolder: () => invoke("skip_folder"),
+    unskipFolder: (path) => invoke("unskip_folder", { path }),
+    clearIndex: () => invoke("clear_index"),
+    restartApp: () => invoke("restart_app"),
     copyImage: (id) => invoke("copy_image", { id }),
     copyText: (id) => invoke("copy_text", { id }),
     openFile: (id) => invoke("open_file", { id }),
