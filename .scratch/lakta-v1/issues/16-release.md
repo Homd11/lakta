@@ -16,9 +16,12 @@
 
 **Blocked by:** 01–15
 
-**Status:** ready-for-agent
+**Status:** built and checked (2026-12-03), except what's noted. The release workflow is untested: no GitHub remote yet.
 
-- [ ] The installer installs, autostart works, and uninstalling removes the app. Whether to keep user data on uninstall is asked during uninstall.
-- [ ] No network connections are observed during an hour of use.
-- [ ] Memory is under 30 MB before the first open and under 200 MB after. Search takes under 100 ms with 10,000 screenshots.
-- [ ] The release workflow produces a draft release with the installer and checksum. Publishing it is the author's call.
+- [x] The installer installs, autostart works, and uninstalling removes the app. Whether to keep user data on uninstall is asked during uninstall. (Silent install and uninstall on Windows 11. Autostart was checked by running the Run entry, not by signing out.)
+- [ ] No network connections are observed during an hour of use. **Not met; the author accepted it and the README states it:**
+  - Lakta's own code opens none.
+  - WebView2's main process contacted Microsoft twice in the hour (its own settings), with no switch found to stop it.
+  - WebView2's other traffic (secure DNS, config, components, error reports) is switched off in every window.
+- [x] Memory is under 30 MB before the first open and under 200 MB after. Search takes under 100 ms with 10,000 screenshots. (9.8 to 15.5 MB before the first open; 109 to 123 MB after; 15 to 40 ms per search.)
+- [ ] The release workflow produces a draft release with the installer and checksum. Publishing it is the author's call. (Written, but never run: the repo isn't on GitHub yet.)
