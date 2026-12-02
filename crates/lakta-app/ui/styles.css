@@ -159,6 +159,9 @@ body {
 /* The text reads in its own direction but stays next to the magnifier. */
 :root[dir="ltr"] .query { text-align: left; }
 :root[dir="rtl"] .query { text-align: right; }
+/* An empty box has no text for dir="auto" to read, so it would lay out the
+   Arabic hint left to right and put its closing quote mark at the wrong end. */
+:root[dir="rtl"] .query:placeholder-shown { direction: rtl; }
 
 .status {
   display: flex;
