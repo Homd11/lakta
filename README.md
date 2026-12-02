@@ -83,7 +83,13 @@ Bar (Win+Alt+Print Screen), or the save button in Snip & Sketch.
 
 ## Privacy
 
-- Lakta doesn't use the network. It has no telemetry and no update checks.
+- Lakta itself never goes online: no telemetry, no update checks, no
+  accounts. Your screenshots, their text and your tags stay on your PC.
+- Its windows are drawn by Microsoft Edge WebView2, part of Windows. Lakta
+  switches off what WebView2 would do online by itself (secure-DNS lookups,
+  background downloads, error reports, SmartScreen). One thing it can't
+  switch off: while a Lakta window is open or kept ready, WebView2 contacts
+  Microsoft for its own settings, about every half hour.
 - Everything stays on your PC, in `%LOCALAPPDATA%\Lakta`: the index, your tags,
   settings and thumbnails.
 - The OCR is Windows' own, running on your PC.

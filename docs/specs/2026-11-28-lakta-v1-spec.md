@@ -43,6 +43,12 @@ A small Windows tray app that:
 ## Anti-goals (a failure even if it "works")
 
 - It sends anything over the network, ever: telemetry, fonts, update checks.
+  - **Known limit (measured at release, 2026-12-02):** Lakta's own code opens no connections. The
+    WebView2 engine that draws its windows went online by itself: secure-DNS probes, Edge's
+    config, components and network-error reports. Every window passes switches that stop these
+    (`BROWSER_ARGS`). One remains, with no switch found: WebView2's main process contacts
+    Microsoft for its own settings when it starts and about every half hour after. The README
+    says so plainly.
 - It downloads a OneDrive cloud-only file, using internet quota.
 - It injects into, hooks into, or reads the memory of a game process (Vanguard risk).
 - It steals keyboard focus while a game is in front.
