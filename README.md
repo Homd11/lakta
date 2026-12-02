@@ -61,16 +61,19 @@ doesn't, don't run the file.
 - **Tags.** Add your own words to a screenshot, such as a level or a boss, and
   search for them like any other text.
 - **After a game.** Screenshots taken while a game is on screen are read once
-  you stop playing. Afterwards, choose Tag recent game screenshots in the tray
-  menu to review them: pick the screenshots and tag them together.
+  you stop playing. When the game closes, a window opens with the screenshots
+  you took in it, all selected, so you can tag them together. Tag recent game
+  screenshots in the tray menu opens it again for the latest game.
 - **In the game.** After a screenshot in a game, a small hint appears for three
-  seconds. Press the hotkey while it shows to tag that screenshot at once,
-  without leaving the game. You can turn the hint off in Settings.
+  seconds. For a minute after the screenshot, the hotkey opens a small box to
+  tag it instead of search; Esc takes you back to the game. You can turn the
+  hint off in Settings.
 - **The tray icon** has Search, Pause or Resume indexing, Shortcut, Settings,
   Tag recent game screenshots and Quit.
 
 Lakta watches your Screenshots folder (and Game Bar's captures folder if you
-have one). Add or remove folders in Settings.
+have one). Add or remove folders in Settings. It reads the files right in each
+folder, not the folders inside it.
 
 ## Windows 10
 
@@ -86,7 +89,10 @@ Bar (Win+Alt+Print Screen), or the save button in Snip & Sketch.
 - The OCR is Windows' own, running on your PC.
 - Lakta only reads folders you choose.
 - It never downloads cloud-only files (OneDrive and similar); it skips them.
-- It never opens game processes, so anti-cheat has nothing to object to.
+- To know which app is in front (for its name next to your screenshots, and to
+  tell when you're playing), Lakta asks Windows for that app's name, with the
+  least access Windows offers. It never reads another program's memory or
+  puts anything into it.
 
 ## Uninstall
 
