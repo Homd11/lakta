@@ -51,6 +51,3 @@ connection to Microsoft's servers) when Lakta's first window starts the
 engine, and again about every half hour while it runs: twice in the hour
 measured. It goes outside WebView2's network stack, so no switch found
 reaches it.
-
-With "Keep the search window ready" off, WebView2 shuts down whenever the
-window is closed, so this happens only while a window is open.
