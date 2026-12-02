@@ -1,0 +1,93 @@
+name: Release
+
+# A pushed tag like v0.1.0 builds the installer and opens a DRAFT release with
+# it and its SHA-256. Publishing the draft is a manual step. No signing and no
+# secrets: the built-in GITHUB_TOKEN is the only credential.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # The Tauri CLI version this repo uses.
+  TAURI_CLI_VERSION: "2.13.0"
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+
+      # The same checks as ci.yml, so a tag never ships red.
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+  release:
+    needs: check
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+
+      - name: Tag matches the app version
+        shell: pwsh
+        run: |
+          $version = (Get-Content crates/lakta-app/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_NAME -ne "v$version") {
+            throw "Tag $env:GITHUB_REF_NAME does not match version $version in tauri.conf.json"
+          }
+
+      - name: Install the Tauri CLI
+        run: cargo install tauri-cli --version ${{ env.TAURI_CLI_VERSION }} --locked
+
+      - name: Build the installer
+        working-directory: crates/lakta-app
+        run: cargo tauri build --bundles nsis
+
+      - name: Write the checksum
+        id: package
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          if (-not $installer) { throw "No installer was built" }
+          $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLower()
+          # "hash  name": two spaces, the form sha256sum prints and checks.
+          $sumFile = "$($installer.FullName).sha256"
+          [System.IO.File]::WriteAllText($sumFile, "$hash  $($installer.Name)`n")
+          "installer=$($installer.FullName)" >> $env:GITHUB_OUTPUT
+          "checksum=$sumFile" >> $env:GITHUB_OUTPUT
+
+      - name: Create the draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create $env:GITHUB_REF_NAME `
+            --draft `
+            --verify-tag `
+            --title "Lakta $env:GITHUB_REF_NAME" `
+            --generate-notes `
+            "${{ steps.package.outputs.installer }}" `
+            "${{ steps.package.outputs.checksum }}"
