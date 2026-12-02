@@ -12,6 +12,8 @@ use std::time::Duration;
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
+use lakta_core::files::path_key;
+
 use crate::files::file_id;
 use crate::{Error, Result};
 
@@ -220,6 +222,47 @@ impl WatchedFolders {
             missing,
             ids,
         })
+    }
+
+    /// Makes `wanted` the folders to watch: stops watching the others, starts
+    /// watching new ones that exist, and remembers new ones that don't (see
+    /// `check`). Returns the folders that began being watched just now, for
+    /// the caller to catch up on. Folders are compared in the one canonical
+    /// path form, so another letter case is the same folder.
+    pub fn set_folders(&mut self, wanted: &[PathBuf]) -> Vec<PathBuf> {
+        let keys: Vec<String> = wanted.iter().map(|f| path_key(f)).collect();
+        let wanted_now = |folder: &PathBuf| keys.contains(&path_key(folder));
+        for folder in std::mem::take(&mut self.watched) {
+            if wanted_now(&folder) {
+                self.watched.push(folder);
+            } else {
+                self.watcher.remove(&folder);
+                self.ids.remove(&folder);
+            }
+        }
+        self.missing.retain(wanted_now);
+        let mut added = Vec::new();
+        for folder in wanted {
+            let key = path_key(folder);
+            let known = self
+                .watched
+                .iter()
+                .chain(&self.missing)
+                .any(|other| path_key(other) == key);
+            if known {
+                continue;
+            }
+            if folder.is_dir() && self.watcher.add(folder).is_ok() {
+                if let Ok(id) = file_id(folder) {
+                    self.ids.insert(folder.clone(), id);
+                }
+                self.watched.push(folder.clone());
+                added.push(folder.clone());
+            } else {
+                self.missing.push(folder.clone());
+            }
+        }
+        added
     }
 
     /// The folders being watched.

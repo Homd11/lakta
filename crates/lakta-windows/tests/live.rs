@@ -414,3 +414,29 @@ fn a_waker_ends_an_idle_wait_early() {
     assert_eq!(poll, Poll::Event(FileEvent::Wake));
     assert!(waited < Duration::from_secs(5), "waited {waited:?}");
 }
+
+#[test]
+fn the_watched_folders_can_be_swapped_while_running() {
+    let root = common::temp_dir("swap-folders");
+    let (first, second, later) = (root.join("first"), root.join("second"), root.join("later"));
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&second).unwrap();
+    let mut folders = WatchedFolders::start(std::slice::from_ref(&first)).unwrap();
+
+    // The first folder spelled in another letter case is the same folder.
+    let respelled = PathBuf::from(first.to_string_lossy().to_uppercase());
+    let added = folders.set_folders(&[respelled, second.clone(), later.clone()]);
+
+    assert_eq!(added, vec![second.clone()], "only a new, existing folder");
+    assert_eq!(folders.watched(), [first.clone(), second.clone()]);
+    assert_eq!(folders.missing(), std::slice::from_ref(&later));
+    let path = second.join("a.bmp");
+    std::fs::write(&path, b"x").unwrap();
+    assert!(wait_for_event_in(&folders, 2, &path));
+
+    // Folders no longer wanted stop being watched, missing ones included.
+    let added = folders.set_folders(std::slice::from_ref(&second));
+    assert!(added.is_empty());
+    assert_eq!(folders.watched(), std::slice::from_ref(&second));
+    assert!(folders.missing().is_empty());
+}
