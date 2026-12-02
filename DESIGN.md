@@ -361,10 +361,11 @@ window with Windows' own title bar, in the taskbar, destroyed when closed.
   can't be done by pressing them, since Windows keeps many Win combinations
   to itself. Without Win it warns; without Win, Ctrl or Alt it won't save.
   Another app holding it says so in the row.
-- **Folders:** the watched folders and the skipped ones as rows of paths
-  (a long path ends in an ellipsis; the whole path is in its tooltip), each
-  with a text button, and an "Add a folder" /
-  "Skip a folder" button under each list, which opens Windows' folder picker.
+- **Folders:** the watched folders as rows of paths (a long path ends in an
+  ellipsis; the whole path is in its tooltip), each with a Remove text button,
+  and an "Add a folder" button under the list, which opens Windows’ folder
+  picker. Lakta reads the files right in each folder, not the folders inside
+  it, and the text says so; so there is no list of skipped folders in v1.
 - **Index:** how many screenshots can be searched, and "Clear and rebuild"
   with a second step in the row that says the tags go too.
 

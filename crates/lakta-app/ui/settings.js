@@ -208,22 +208,15 @@ function foldersPane() {
     ? settings.folders.map((folder) =>
         folderRow("remove", folder, t("settings.folders.remove"), () => save("folders", () => api.removeFolder(folder.path)), fixed))
     : [el("p", { class: "empty-row", text: t("settings.folders.none") })];
-  const skipped = settings.skipped.length
-    ? settings.skipped.map((folder) =>
-        folderRow("unskip", folder, t("settings.skipped.remove"), () => save("skipped", () => api.unskipFolder(folder.path)), fixed))
-    : [el("p", { class: "empty-row", text: t("settings.skipped.none") })];
-  const note = (key) => (notes[key] ? [el("p", { class: "row-note warn", role: "status", text: notes[key].text })] : []);
+  const note = notes.folders ? [el("p", { class: "row-note warn", role: "status", text: notes.folders.text })] : [];
+  // Lakta reads the files right in each folder, not the folders inside it, so
+  // there's nothing to skip: removing a folder is the way to leave it out.
   return [
     ...(fixed ? [el("p", { class: "empty-row", text: t("settings.folders.fromEnv") })] : []),
     group(t("settings.folders.title"), t("settings.folders.desc"), [
       ...watched,
-      ...note("folders"),
+      ...note,
       ...(fixed ? [] : [button(t("settings.folders.add"), () => save("folders", () => api.addFolder()), { iconCode: 0xe710, extra: "add-button" })]),
-    ]),
-    group(t("settings.skipped.title"), t("settings.skipped.desc"), [
-      ...skipped,
-      ...note("skipped"),
-      ...(fixed ? [] : [button(t("settings.skipped.add"), () => save("skipped", () => api.skipFolder()), { iconCode: 0xe710, extra: "add-button" })]),
     ]),
   ];
 }

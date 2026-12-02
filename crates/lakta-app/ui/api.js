@@ -63,6 +63,8 @@
 //   addFolder(), skipFolder() -> Settings   ask for a folder with the Windows
 //            folder picker; unchanged when it's cancelled
 //   removeFolder(path), unskipFolder(path) -> Settings
+//            (skipFolder and unskipFolder work, but the window doesn’t offer
+//            them in v1: folders are read without the folders inside them)
 //   clearIndex() -> Settings   forgets all text and tags, then reads again
 //   restartApp()   restarts Lakta (the settings needing it say so)
 //
