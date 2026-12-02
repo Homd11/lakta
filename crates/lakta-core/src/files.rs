@@ -14,6 +14,18 @@ pub fn is_indexable_image(path: &Path) -> bool {
         })
 }
 
+/// The one form every path is compared in: Unicode lower case (SQLite's
+/// `NOCASE` folds ASCII only, so it is never used to compare), one kind of
+/// slash, and no trailing slash. The live queue, the folder tests, the
+/// removed-from-search list and the settings all use it.
+pub fn path_key(path: &Path) -> String {
+    path.to_string_lossy()
+        .to_lowercase()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_owned()
+}
+
 /// Whether a file's Windows attributes mean its bytes live only in the cloud.
 ///
 /// Reading such a file would download it (OneDrive, or any other cloud-files
@@ -61,6 +73,19 @@ mod tests {
 
     const ATTR_ARCHIVE: u32 = 0x20;
     const ATTR_PINNED: u32 = 0x0008_0000;
+
+    #[test]
+    fn one_folder_has_one_key_whatever_its_spelling() {
+        let spellings = [r"C:\Shots\Ünï", r"c:\SHOTS\ÜNÏ\", "C:/Shots/ünï/"];
+
+        let keys: Vec<String> = spellings
+            .iter()
+            .map(|spelling| path_key(Path::new(spelling)))
+            .collect();
+
+        assert_eq!(keys[0], r"c:\shots\ünï");
+        assert!(keys.iter().all(|key| *key == keys[0]), "{keys:?}");
+    }
 
     #[test]
     fn accepts_common_screenshot_formats_in_any_case() {

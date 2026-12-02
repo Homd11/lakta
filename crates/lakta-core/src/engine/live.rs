@@ -223,16 +223,10 @@ impl FileProbe for NoFiles {
     }
 }
 
-/// The one form every path is compared in: Unicode lower case (SQLite's
-/// `NOCASE` folds ASCII only, so it is never used to compare), one kind of
-/// slash, and no trailing slash. Queue keys, folder tests and the
-/// removed-from-search list all use it.
+/// Queue keys, folder tests and the removed-from-search list all compare
+/// paths in the one canonical form, `files::path_key`.
 pub(super) fn key(path: &Path) -> String {
-    path.to_string_lossy()
-        .to_lowercase()
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_owned()
+    crate::files::path_key(path)
 }
 
 /// A folder's key: the same form as a path's.

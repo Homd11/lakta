@@ -28,6 +28,31 @@ pub fn default_ocr_languages(installed: &[String], preferred: &[String]) -> Vec<
     chosen
 }
 
+/// The languages to read with: the user's `stored` choice (in its own order,
+/// only languages that are still installed, spelled as Windows reports them),
+/// or the default when there is no choice or none of it is installed.
+pub fn chosen_ocr_languages(
+    stored: Option<&[String]>,
+    installed: &[String],
+    preferred: &[String],
+) -> Vec<String> {
+    let mut chosen: Vec<String> = Vec::new();
+    for wanted in stored.unwrap_or_default() {
+        if let Some(tag) = installed
+            .iter()
+            .find(|tag| tag.eq_ignore_ascii_case(wanted))
+            && !chosen.contains(tag)
+        {
+            chosen.push(tag.clone());
+        }
+    }
+    if chosen.is_empty() {
+        default_ocr_languages(installed, preferred)
+    } else {
+        chosen
+    }
+}
+
 /// The language part of a BCP-47 tag, lowercased: `ar-SA` → `ar`.
 fn primary_subtag(tag: &str) -> String {
     tag.split(['-', '_'])
@@ -96,6 +121,35 @@ mod tests {
         assert_eq!(
             default_ocr_languages(&installed, &preferred),
             tags(&["ja-JP"])
+        );
+    }
+
+    #[test]
+    fn a_stored_choice_is_kept_in_its_order_and_only_installed_languages_count() {
+        let installed = tags(&["en-US", "ar-SA", "fr-FR"]);
+        let stored = tags(&["fr-fr", "xx-XX", "ar-SA"]);
+
+        assert_eq!(
+            chosen_ocr_languages(Some(&stored), &installed, &tags(&["en-US"])),
+            tags(&["fr-FR", "ar-SA"])
+        );
+    }
+
+    #[test]
+    fn no_stored_choice_or_none_of_it_installed_gives_the_default() {
+        let installed = tags(&["en-US", "ar-SA"]);
+        let preferred = tags(&["ar-EG"]);
+        let default = tags(&["ar-SA", "en-US"]);
+
+        assert_eq!(chosen_ocr_languages(None, &installed, &preferred), default);
+        let gone = tags(&["fr-FR"]);
+        assert_eq!(
+            chosen_ocr_languages(Some(&gone), &installed, &preferred),
+            default
+        );
+        assert_eq!(
+            chosen_ocr_languages(Some(&[]), &installed, &preferred),
+            default
         );
     }
 
