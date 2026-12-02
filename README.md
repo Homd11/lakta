@@ -7,6 +7,23 @@ with the OCR built into Windows, keeps the text in a small local database, and
 searches it in English and Arabic. It lives in the tray and opens with a
 hotkey.
 
+## Download
+
+**[Download Lakta for Windows](https://github.com/Homd11/lakta/releases/latest/download/Lakta_0.1.0_x64-setup.exe)**
+(3 MB, for Windows 11 and Windows 10 22H2, 64-bit)
+
+1. Open the file you downloaded, `Lakta_0.1.0_x64-setup.exe`.
+2. Windows may say **"Windows protected your PC"**, because Lakta is new and
+   not signed yet. Click **More info**, then **Run anyway**.
+3. It installs in a few seconds, with no administrator password.
+4. Lakta starts next to the clock. Press **Win+Shift+F**, type a word you
+   remember from a screenshot, and press **Enter** to copy it. If another app
+   already uses Win+Shift+F, Lakta says so and lets you pick another.
+
+The first time, Lakta reads the screenshots you already have in the
+background; with thousands, that takes a few minutes. New screenshots are read
+first. Older versions are on the [Releases page](https://github.com/Homd11/lakta/releases).
+
 ![The search window, showing screenshots that contain the word "invoice"](docs/images/search.png)
 
 ![The search window in Arabic, dark theme](docs/images/search-ar.png)
@@ -15,12 +32,12 @@ hotkey.
 
 ![The Settings window](docs/images/settings.png)
 
-## Install
+## Installing, in detail
 
-Download `Lakta_0.1.0_x64-setup.exe` from the
-[GitHub Releases](../../releases) page and run it. It installs for your user
-only and needs no administrator rights. English and Arabic installers are the
-same file; it picks the language of your Windows.
+The installer is `Lakta_0.1.0_x64-setup.exe`, from the
+[Releases page](https://github.com/Homd11/lakta/releases). It installs for your
+user only and needs no administrator rights. English and Arabic installers are
+the same file; it picks the language of your Windows.
 
 **SmartScreen.** The installer isn't code-signed, because signing costs money
 and Lakta is a free project; free signing for open-source projects is a later
