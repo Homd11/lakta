@@ -59,7 +59,10 @@ function render() {
       .filter((tag) => !hasTag(shot.tags, tag))
       .slice(0, 5)
       .map((tag) => {
-        const offer = el("button", { class: "tag-offer", type: "button" }, [icon(0xe710), el("bdi", { text: tag })]);
+        const offer = el("button", { class: "tag-offer", type: "button", "aria-label": t("tags.addNamed", { tag }) }, [
+          icon(0xe710),
+          el("bdi", { text: tag }),
+        ]);
         offer.addEventListener("click", () => add(tag));
         return offer;
       }),
@@ -144,6 +147,7 @@ async function main() {
   const info = await api.init();
   await loadStrings(info.language);
   applyTheme(info.theme);
+  if (info.backdrop) document.documentElement.classList.add("acrylic");
   lockBrowserFeatures();
   document.title = t("quick.windowTitle");
   ui.newTag.placeholder = t("tags.add");

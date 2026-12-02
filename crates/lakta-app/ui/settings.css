@@ -112,6 +112,7 @@
 .row.stacked .hotkey { justify-content: start; }
 
 .row-label { margin: 0; font-size: 14px; line-height: 20px; }
+.row-toggle { cursor: pointer; }
 
 .row-desc {
   margin: 2px 0 0;

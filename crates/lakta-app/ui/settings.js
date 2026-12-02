@@ -56,6 +56,11 @@ function row(key, label, desc, control, { stacked = false } = {}) {
     el("p", { class: "row-label", id: `label-${key}`, text: label }),
     ...(desc ? [el("p", { class: "row-desc", text: desc })] : []),
   ]);
+  // A switch also flips from its label, so the target is the whole text.
+  if (control?.getAttribute?.("role") === "switch") {
+    text.classList.add("row-toggle");
+    text.addEventListener("click", () => control.click());
+  }
   return el("div", { class: stacked ? "row stacked" : "row" }, [
     text,
     ...(control ? [control] : []),

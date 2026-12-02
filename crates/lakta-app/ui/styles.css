@@ -12,18 +12,23 @@
   --ink: #2447C9;
   --marker: #FFE03A;
   --on-marker: #1B1F27;
-  /* The marker over an image: translucent, with a hairline edge. */
-  --mark-fill: rgb(255 214 10 / 0.55);
-  --mark-edge: rgb(170 128 0 / 0.75);
-  /* The card behind a thumbnail: shows around images of unusual shape. */
+  /* The marker over an image: a translucent stroke (see .mark). */
+  --mark-fill: rgb(255 214 10 / 0.62);
+  /* Behind a missing picture, and under one that is still loading. */
   --card: #E1E4E9;
+  --placeholder: rgb(27 31 39 / 0.06);
   --edge: rgb(27 31 39 / 0.16);
+  /* The window: one tint for all its panes, a lighter one for the search
+     row, hairlines between. Solid here; translucent over Acrylic below. */
+  --glass: #F1F3F6;
+  --glass-top: #FFFFFF;
+  --hairline: rgb(27 31 39 / 0.10);
 
   --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --icons: "Segoe Fluent Icons", "Segoe MDL2 Assets";
 
-  --query-size: 18px;
-  --query-line: 26px;
+  --query-size: 22px;
+  --query-line: 30px;
   --body-size: 14px;
   --body-line: 20px;
   --meta-size: 13px;
@@ -43,15 +48,25 @@
   --ink: #8CA8FF;
   --marker: #F2D33C;
   --on-marker: #17191E;
-  --mark-fill: rgb(242 211 60 / 0.5);
-  --mark-edge: rgb(255 226 90 / 0.9);
+  --mark-fill: rgb(242 211 60 / 0.55);
   --card: #262930;
+  --placeholder: rgb(230 232 236 / 0.06);
   --edge: rgb(230 232 236 / 0.14);
+  --glass: #1F2126;
+  --glass-top: #282B32;
+  --hairline: rgb(230 232 236 / 0.09);
 }
+
+/* Over Windows 11's Acrylic (the search window and quick tag, when the app
+   turned it on): the same tints, translucent, so what was behind shows
+   through blurred. */
+html.acrylic { --glass: rgb(246 247 250 / 0.78); --glass-top: rgb(255 255 255 / 0.5); }
+html.acrylic[data-theme="dark"] { --glass: rgb(28 30 36 / 0.8); --glass-top: rgb(255 255 255 / 0.04); }
+html.acrylic, html.acrylic body { background: transparent; }
 
 /* Arabic letters read smaller at the same size and need taller lines. */
 :root:lang(ar) {
-  --query-line: 30px;
+  --query-line: 34px;
   --body-size: 15px;
   --body-line: 24px;
   --meta-size: 14px;
@@ -67,7 +82,7 @@ html, body {
 }
 
 body {
-  background: var(--sheet);
+  background: var(--glass);
   color: var(--graphite);
   font: var(--body-size) / var(--body-line) var(--font);
   font-variant-numeric: tabular-nums;
@@ -116,10 +131,8 @@ body {
   align-items: center;
   gap: 10px;
   padding-inline: 16px 14px;
-  border-block-end: 1px solid var(--line);
-  background: var(--raised);
-  /* The top surface casts a faint shadow onto the panes below it. */
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.06);
+  border-block-end: 1px solid var(--hairline);
+  background: var(--glass-top);
 }
 
 .search-icon {
@@ -207,10 +220,9 @@ body {
   overflow-y: auto;
   scrollbar-gutter: stable;
   scrollbar-width: thin;
-  scrollbar-color: var(--line) var(--canvas);
+  scrollbar-color: var(--line) transparent;
   padding-block: 12px;
   padding-inline: 12px 8px;
-  background: var(--canvas);
 }
 
 /* ---- Results ---- */
@@ -218,13 +230,11 @@ body {
 .day {
   margin: 0 0 6px;
   padding-inline-start: 2px;
-  color: var(--pencil);
-  font-size: var(--key-size);
-  line-height: var(--key-line);
+  color: var(--graphite);
+  font-size: var(--meta-size);
+  line-height: var(--meta-line);
   font-weight: 600;
 }
-
-:root:lang(ar) .day { font-size: 13px; line-height: 18px; }
 
 .group + .group .day { margin-block-start: 14px; }
 
@@ -234,27 +244,17 @@ body {
   margin-block-end: 10px;
 }
 
+/* A thumbnail sits on the window, edged by its own picture: no card behind
+   it, so a screenshot of unusual shape leaves clear space, not a grey box. */
 .tile {
   position: relative;
   flex: none;
-  border-radius: 6px;
-  background: var(--card);
+  border-radius: 4px;
   overflow: hidden;
 }
 
-/* A crisp edge drawn over the image, so dark screenshots keep their outline
-   in dark mode and white ones in light mode. */
-.tile::after,
-.preview-frame::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border: 1px solid var(--edge);
-  border-radius: inherit;
-  pointer-events: none;
-}
-
-.tile:hover::after { border-color: var(--pencil); }
+.tile.missing { background: var(--card); }
+.tile:hover .shot img { outline-color: var(--pencil); }
 
 .tile[aria-selected="true"] {
   outline: 2px solid var(--ink);
@@ -269,9 +269,15 @@ body {
   overflow: hidden;
 }
 
+/* The picture's own crisp edge keeps dark screenshots outlined in dark mode
+   and white ones in light mode; its tint shows until it has loaded. */
 .shot img {
   position: absolute;
   max-width: none;
+  border-radius: 3px;
+  outline: 1px solid var(--edge);
+  outline-offset: -1px;
+  background: var(--placeholder);
   -webkit-user-drag: none;
 }
 
@@ -317,12 +323,14 @@ body {
   .tile-app { display: none; }
 }
 
-/* Image coordinates are physical, so marks use left/top even in Arabic. */
+/* The signature: a marker stroke, slanted, with uneven ends, the same stroke
+   as the logo's marked line. Used for matches and nothing else. Image
+   coordinates are physical, so marks use left/top even in Arabic. */
 .mark {
   position: absolute;
   background: var(--mark-fill);
-  outline: 1px solid var(--mark-edge);
-  border-radius: 2px;
+  border-radius: 2px 9px 3px 10px / 6px 3px 7px 3px;
+  transform: skewX(-9deg) scaleY(1.2);
   pointer-events: none;
 }
 
@@ -419,8 +427,7 @@ body {
   min-height: 0;
   overflow: hidden;
   padding: 16px;
-  border-inline-start: 1px solid var(--line);
-  background: var(--sheet);
+  border-inline-start: 1px solid var(--hairline);
 }
 
 .preview-frame {
@@ -428,10 +435,11 @@ body {
   flex: none;
   max-width: 100%;
   margin-inline: auto;
-  border-radius: 8px;
-  background: var(--card);
+  border-radius: 6px;
   overflow: hidden;
 }
+
+.preview-frame:has(.missing-name) { background: var(--card); }
 
 .meta {
   display: flex;
@@ -442,26 +450,16 @@ body {
   user-select: text;
 }
 
-.name {
+/* What tells screenshots apart leads: the window's title, or the app. */
+.lead {
   margin: 0;
+  font-size: 15px;
+  line-height: 22px;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
-.app,
-.window-title {
-  margin: 0;
-  font-size: var(--meta-size);
-  line-height: var(--meta-line);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.app { color: var(--graphite); }
-.window-title { color: var(--pencil); }
 
 .when,
 .folder {
@@ -471,7 +469,11 @@ body {
   line-height: var(--meta-line);
 }
 
+/* The file comes last: its name is mostly a timestamp. */
 .folder {
+  margin-block-start: 2px;
+  font-size: var(--key-size);
+  line-height: var(--key-line);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -526,6 +528,10 @@ body {
   cursor: pointer;
 }
 
+/* 24px to aim at, drawn at 20. */
+.tag-remove { position: relative; }
+.tag-remove::before { content: ""; position: absolute; inset: -2px; }
+
 .tag-remove:hover { background: color-mix(in srgb, var(--graphite) 12%, transparent); }
 
 .tag-field {
@@ -535,7 +541,7 @@ body {
   padding-inline: 8px;
   border: 1px solid var(--line);
   border-radius: 4px;
-  background: var(--canvas);
+  background: transparent;
   color: var(--graphite);
   font: var(--key-size) / var(--key-line) var(--font);
   caret-color: var(--ink);
@@ -569,14 +575,12 @@ body {
   margin: 0;
   overflow-y: auto;
   scrollbar-width: thin;
-  scrollbar-color: var(--line) var(--canvas);
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--canvas);
+  scrollbar-color: var(--line) transparent;
+  padding: 10px 0 0;
+  border-block-start: 1px solid var(--hairline);
   color: var(--graphite);
-  font-size: var(--meta-size);
-  line-height: var(--meta-line);
+  font-size: var(--body-size);
+  line-height: 22px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   -webkit-user-select: text;
@@ -596,10 +600,13 @@ body {
 
 .remove-shot:hover { color: var(--graphite); }
 
+/* The same stroke in text: slanted ends, sitting a little low like a swipe. */
 mark {
-  background: var(--marker);
+  padding-inline: 0.22em;
+  margin-inline: -0.22em;
+  border-radius: 0.2em 0.55em 0.25em 0.6em;
+  background: linear-gradient(112deg, transparent 0.08em, var(--marker) 0.4em, var(--marker) calc(100% - 0.4em), transparent calc(100% - 0.08em)) 0 78% / 100% 72% no-repeat;
   color: var(--on-marker);
-  border-radius: 2px;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
@@ -612,8 +619,7 @@ mark {
   justify-content: space-between;
   gap: 16px;
   padding-inline: 14px;
-  border-block-start: 1px solid var(--line);
-  background: var(--sheet);
+  border-block-start: 1px solid var(--hairline);
   color: var(--pencil);
   font-size: var(--key-size);
   line-height: var(--key-line);

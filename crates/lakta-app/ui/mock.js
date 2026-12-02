@@ -759,6 +759,8 @@ export async function createMock(params) {
     init: async () => ({
       language: lang === "ar" ? "ar-EG" : lang,
       theme: params.get("theme") ?? undefined,
+      // ?acrylic shows the translucent look (with nothing behind it to blur).
+      backdrop: params.has("acrylic"),
       query: params.get("q") ?? "",
       keys: ["copy", "copyText", "open", "reveal", "close"],
       notices: [params.has("win10") && "win10", params.has("noocr") && "noOcr"].filter(Boolean),

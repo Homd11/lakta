@@ -488,20 +488,22 @@ function renderPreview() {
 
   // The app and window title in front when it was taken: the title is
   // marked like the text when the search matched it.
-  const clue = [];
-  if (hit.app) clue.push(el("p", { class: "app", title: hit.app }, [el("bdi", { text: hit.app })]));
-  if (hit.title) {
-    // <bdi> keeps the title's own direction while the line aligns with the window.
-    const text = el("bdi");
-    fillHighlighted(text, hit.title, hit.titleHighlights);
-    clue.push(el("p", { class: "window-title", title: hit.title }, [text]));
-  }
+  // What tells screenshots apart leads: the window's title (marked where the
+  // search matched it), then the app and when. The file name, mostly a
+  // timestamp, comes last. A title that only repeats the app shows once.
+  // <bdi> keeps each piece's own direction while the line aligns with the window.
+  const title = hit.title && hit.title !== hit.app ? hit.title : null;
+  const heading = el("bdi");
+  if (title) fillHighlighted(heading, title, hit.titleHighlights);
+  else heading.textContent = hit.app ?? hit.name;
+  const when = whenText(hit.capturedAt);
   const meta = el("div", { class: "meta" }, [
-    el("p", { class: "name", title: hit.name }, [el("bdi", { text: hit.name })]),
-    ...clue,
-    el("p", { class: "when", text: whenText(hit.capturedAt) }),
-    // The short folder name; the full path is in the tooltip.
-    el("p", { class: "folder", title: hit.path }, [el("bdi", { text: shortFolder(hit.folder) })]),
+    el("p", { class: "lead", title: title ?? hit.app ?? hit.name }, [heading]),
+    el("p", { class: "when" }, [el("bdi", { text: title && hit.app ? t("preview.source", { app: hit.app, when }) : when })]),
+    // The full path is in the tooltip.
+    el("p", { class: "folder", title: hit.path }, [
+      el("bdi", { text: t("preview.fileIn", { name: hit.name, folder: shortFolder(hit.folder) }) }),
+    ]),
   ]);
   const text = el("p", { class: "ocr-text", dir: "auto" });
   ui.preview.replaceChildren(frame, meta, tagsNode(hit), text, removeNode(hit));
@@ -617,7 +619,10 @@ async function showSuggestions(hit, field, box) {
     .slice(0, 6);
   box.replaceChildren(
     ...offers.map((tag) => {
-      const offer = el("button", { class: "tag-offer", type: "button" }, [icon(0xe710), el("bdi", { text: tag })]);
+      const offer = el("button", { class: "tag-offer", type: "button", "aria-label": t("tags.addNamed", { tag }) }, [
+        icon(0xe710),
+        el("bdi", { text: tag }),
+      ]);
       // mousedown, so the field keeps focus and the list stays open.
       offer.addEventListener("mousedown", (event) => {
         event.preventDefault();
@@ -818,6 +823,7 @@ async function main() {
   info = await api.init();
   await loadStrings(info.language);
   applyTheme(info.theme);
+  if (info.backdrop) document.documentElement.classList.add("acrylic");
   lockBrowserFeatures();
 
   ui.query.placeholder = t("search.placeholder");

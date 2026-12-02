@@ -82,33 +82,27 @@
   position: relative;
   aspect-ratio: 16 / 10;
   border-radius: 6px;
-  background: var(--card);
+  background: var(--placeholder);
   overflow: hidden;
 }
 
-.review-picture::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border: 1px solid var(--edge);
-  border-radius: inherit;
-  pointer-events: none;
-}
-
+/* The picture, whole. Its edge follows the picture itself (a shadow of its
+   pixels), not the box, which only a faint tint marks so the check has a
+   corner to sit in. */
 .review-picture img {
   width: 100%;
   height: 100%;
   object-fit: contain;
+  filter: drop-shadow(0 0 1px var(--edge));
   -webkit-user-drag: none;
 }
 
 .review-card:hover .tile-time { visibility: visible; }
 
-/* The selection: a ring like the search window's, and a check in the corner. */
-.review-card[aria-selected="true"] .review-picture {
-  outline: 2px solid var(--ink);
-  outline-offset: 3px;
-}
+/* Every card starts selected, so the exception is what shows: a card left
+   out fades, and the check in the corner says which is which. */
+.review-card[aria-selected="false"] .review-picture { opacity: 0.45; }
+.review-card[aria-selected="false"] .review-card-tags { opacity: 0.6; }
 
 .review-check {
   position: absolute;
@@ -137,12 +131,6 @@
   gap: 4px;
   min-height: 24px;
   padding-inline: 2px;
-}
-
-.review-no-tags {
-  color: var(--pencil);
-  font-size: var(--key-size);
-  line-height: 24px;
 }
 
 /* ---- Footer: tag the selected, then Skip or Save ---- */

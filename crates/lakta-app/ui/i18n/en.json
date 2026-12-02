@@ -74,7 +74,6 @@
   "review.selectNone": "Select none",
   "review.tagSelected": "Tag the selected:",
   "review.noneSelected": "Select screenshots to tag them.",
-  "review.noTags": "No tags",
   "review.skip": "Skip",
   "review.save": "Save",
   "review.close": "Close",
@@ -152,5 +151,8 @@
   "preview.remove": "Remove from search",
   "preview.removeConfirm": "Click again to remove it from search",
   "preview.removed": "Removed from search. The file wasn't touched.",
-  "failed.remove": "Couldn't remove it from search. Try again."
+  "failed.remove": "Couldn't remove it from search. Try again.",
+  "preview.source": "{app}, {when}",
+  "preview.fileIn": "{name} in {folder}",
+  "tags.addNamed": "Add tag {tag}"
 }

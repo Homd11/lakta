@@ -69,7 +69,7 @@ function card(shot, index) {
         });
         return el("span", { class: "tag" }, [el("bdi", { text: tag }), remove]);
       })
-    : [el("span", { class: "review-no-tags", text: t("review.noTags") })];
+    : [];
   node.append(picture, el("div", { class: "review-card-tags" }, chips));
   node.addEventListener("click", () => {
     focused = index;
@@ -89,7 +89,10 @@ function renderOffers() {
     ...(none
       ? []
       : offers.map((tag) => {
-          const offer = el("button", { class: "tag-offer", type: "button" }, [icon(0xe710), el("bdi", { text: tag })]);
+          const offer = el("button", { class: "tag-offer", type: "button", "aria-label": t("tags.addNamed", { tag }) }, [
+            icon(0xe710),
+            el("bdi", { text: tag }),
+          ]);
           offer.addEventListener("click", () => addToSelected(tag));
           return offer;
         })),

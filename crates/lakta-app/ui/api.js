@@ -3,7 +3,9 @@
 //
 // Contract (the Rust commands return exactly these shapes):
 //
-//   init()   -> { language: "en-US", keys: ["copy", "close", ...],
+//   init()   -> { language: "en-US", backdrop,   true when this window is on
+//                 Windows 11's Acrylic (the page then makes itself translucent)
+//                 keys: ["copy", "close", ...],
 //                 notices: ["win10" | "noOcr" | "hotkey"], folders: ["C:\\...", ...] }
 //   status() -> { state: "idle" | "reading" | "paused", done, total, error }
 //   recent() -> Hit[]            newest first, at most 60, marks: []

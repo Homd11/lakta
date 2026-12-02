@@ -82,7 +82,6 @@
   "review.selectNone": "إلغاء التحديد",
   "review.tagSelected": "ضع وسمًا للمحددة:",
   "review.noneSelected": "حدد لقطات لتضع لها وسومًا.",
-  "review.noTags": "بلا وسوم",
   "review.skip": "تخطٍّ",
   "review.save": "حفظ",
   "review.close": "إغلاق",
@@ -164,5 +163,8 @@
   "preview.remove": "إزالة من البحث",
   "preview.removeConfirm": "انقر مرة أخرى لإزالتها من البحث",
   "preview.removed": "أُزيلت من البحث. لم يُمس الملف.",
-  "failed.remove": "تعذّرت إزالتها من البحث. حاول مرة أخرى."
+  "failed.remove": "تعذّرت إزالتها من البحث. حاول مرة أخرى.",
+  "preview.source": "{app}، {when}",
+  "preview.fileIn": "{name} في {folder}",
+  "tags.addNamed": "إضافة الوسم {tag}"
 }
