@@ -27,6 +27,12 @@ the image (`screenshot.words`, with boxes). No other screenshot browser can show
 this, so it is the one thing this design spends its boldness on. Everything else
 stays quiet and native.
 
+**The marker stroke is the signature.** A match is drawn the way a highlighter
+lands: slanted, with uneven ends, sitting a little low on the word, the same
+stroke as the logo's marked line. On images it's a translucent stroke over the
+word box; in text it's a band with slanted ends. It marks matches and nothing
+else, so the eye learns it once.
+
 What we rejected, and why:
 
 - **A photo-gallery look** (Photos, Google Photos): grey grid, date headers,
@@ -45,25 +51,34 @@ highlighter yellow. Blue means "you are here" (selection, focus, the progress
 bar). Yellow means "your word is here" (matches) and nothing else, ever. Neither
 appears as decoration.
 
-| Token        | Light     | Dark      | Job                                            |
-|--------------|-----------|-----------|------------------------------------------------|
-| `--raised`   | `#FFFFFF` | `#2B2E36` | Search row (top surface), keycaps, notices     |
-| `--sheet`    | `#F7F8FA` | `#23262D` | Preview pane, footer                           |
-| `--canvas`   | `#ECEEF2` | `#1A1C21` | The results well, the OCR text block           |
-| `--card`     | `#E1E4E9` | `#262930` | Behind a thumbnail, around unusual shapes      |
-| `--graphite` | `#1B1F27` | `#E6E8EC` | Primary text                                   |
-| `--pencil`   | `#5B6371` | `#A0A7B3` | Secondary text, key hints, group headers       |
-| `--line`     | `#D9DCE2` | `#383C46` | Dividers, thumbnail edges, keycaps             |
-| `--ink`      | `#2447C9` | `#8CA8FF` | Selection ring, focus, progress, links         |
-| `--marker`   | `#FFE03A` | `#F2D33C` | Matched words: text band and image marks       |
-| `--on-marker`| `#1B1F27` | `#17191E` | Text sitting on the marker band                |
+| Token          | Light            | Dark             | Job                                          |
+|----------------|------------------|------------------|----------------------------------------------|
+| `--glass`      | `#F1F3F6`        | `#1F2126`        | The search window and quick tag: every pane  |
+| `--glass-top`  | `#FFFFFF`        | `#282B32`        | The search row                               |
+| `--hairline`   | graphite 10%     | near-white 9%    | Lines between panes, above the OCR text      |
+| `--raised`     | `#FFFFFF`        | `#2B2E36`        | Keycaps, notices, chips, the review's header |
+| `--sheet`      | `#F7F8FA`        | `#23262D`        | The review's footer, Settings' section list  |
+| `--canvas`     | `#ECEEF2`        | `#1A1C21`        | The review's cards, Settings' open section   |
+| `--card`       | `#E1E4E9`        | `#262930`        | Behind a missing picture                     |
+| `--placeholder`| graphite 6%      | near-white 6%    | Under a picture still loading; a review card |
+| `--graphite`   | `#1B1F27`        | `#E6E8EC`        | Primary text                                 |
+| `--pencil`     | `#5B6371`        | `#A0A7B3`        | Secondary text, key hints                    |
+| `--line`       | `#D9DCE2`        | `#383C46`        | Keycaps, chips, fields                       |
+| `--ink`        | `#2447C9`        | `#8CA8FF`        | Selection ring, focus, progress, links       |
+| `--marker`     | `#FFE03A`        | `#F2D33C`        | Matched words: text band and image strokes   |
+| `--on-marker`  | `#1B1F27`        | `#17191E`        | Text sitting on the marker band              |
+
+Over Acrylic (see Layout), `--glass` and `--glass-top` turn translucent:
+light `rgb(246 247 250 / 0.78)` and white at 50%, dark `rgb(28 30 36 / 0.80)`
+and white at 4%. Windows' own Acrylic tint sits under them, so text keeps its
+contrast whatever the desktop behind looks like.
 
 Checked contrast: graphite and pencil on both neutrals are at least 4.5:1, ink
 is at least 6:1 against both neutrals, and text on the marker band is over 12:1.
 
-The marker on an image is translucent (about 55%) with a hairline darker edge,
-so the word under it stays readable on light screenshots and the mark still
-shows on dark ones (games, dark-mode apps).
+The marker on an image is a translucent stroke (about 60%, no edge line), so the
+word under it stays readable on light screenshots and the stroke still shows on
+dark ones (games, dark-mode apps).
 
 ## Type
 
@@ -73,13 +88,13 @@ downloaded and the window matches the rest of Windows.
 
 | Role        | Size / line | Weight | Used for                                 |
 |-------------|-------------|--------|------------------------------------------|
-| Query       | 18 / 26     | 400    | The search box, the focal point          |
-| Body        | 14 / 20     | 400    | Notices, empty states                    |
-| Strong      | 14 / 20     | 600    | File name in the preview, notice titles  |
-| Meta        | 13 / 18     | 400    | Dates, folders, the OCR text             |
-| Key         | 12 / 16     | 400    | Keycaps and labels, day headings (600)   |
+| Query       | 22 / 30     | 400    | The search box, the focal point          |
+| Body        | 14 / 20     | 400    | Notices, empty states; OCR text at 14/22 |
+| Lead        | 15 / 22     | 600    | The preview's first line, notice titles  |
+| Meta        | 13 / 18     | 400    | Dates, app; day headings in 600 graphite |
+| Key         | 12 / 16     | 400    | Keycaps and labels, the file line        |
 
-Arabic text is set one step larger (body 15/24, meta 14/20), since Arabic
+Arabic text is set one step larger (query 22/34, body 15/24, meta 14/20), since Arabic
 letters read smaller than Latin ones at the same size and need taller lines for
 the dots and marks. Every count, time and size uses tabular Latin digits in
 both languages (OCR can't read Arabic-Indic digits, and searches match the
@@ -91,30 +106,21 @@ Sentence case everywhere. No capitals for labels, no tracking, no eyebrows.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│ ⌕  invoice│                                      Reading 412 of 5,885 │ 52px search row, --raised
+│ ⌕  invoice│                                      Reading 412 of 5,885 │ 52px search row, --glass-top
 ├══════════════════════════════════════════════════════════════════════┤ 2px progress (only while reading)
-│ results well, --canvas, 60%               │ preview pane, --sheet, 40% │
-│ ▭▭▭  ▭▭▭▭  ▭▭▭                            │ ┌────────────────────────┐ │
-│ ▭▭▭▭  ▭▭  ▭▭▭▭                            │ │ picture, larger than   │ │
-│ ▭▭▭  ▭▭▭  ▭▭▭▭                            │ │ any tile, word marked  │ │
-│   justified rows about 100px tall,        │ └────────────────────────┘ │
-│   3 to 4 tiles a row, whole images,       │ Screenshot 2026-11-30.png  │
-│   matches marked in yellow                │ Today at 2:32 PM           │
-│                                           │ Screenshots (path: tooltip)│
-│                                           │ ┌ all OCR text, scrolls, ┐ │
-│                                           │ │ opens at the first     │ │
-│                                           │ │ marked match           │ │
-├───────────────────────────────────────────┴──────────────────────────┤
+│ results, on --glass, 60%                  │ preview, on --glass, 40%  │
+│ ▭▭▭  ▭▭▭▭  ▭▭▭                            │ ┌────────────────────────┐│
+│ ▭▭▭▭  ▭▭  ▭▭▭▭                            │ │ picture, larger than   ││
+│ ▭▭▭  ▭▭▭  ▭▭▭▭                            │ │ any tile, word stroked ││
+│   justified rows about 100px tall,        │ └────────────────────────┘│
+│   3 to 4 tiles a row, whole images,       │ invoice.rs - billing      │ the title leads
+│   no cards behind them,                   │ Code Editor, Yesterday    │
+│   matches drawn as marker strokes         │ Screenshot … in Screenshots│
+│                                           │ ─────────────────────────│ hairline
+│                                           │ all OCR text, scrolls,    │
+│                                           │ opens at the first match  │
+├───────────────────────────────────────────┴───────────────────────────┤
 │ 37 matches   Enter Copy image  Ctrl+Shift+C Copy text  Ctrl+Enter Open  Esc Close │ 34px footer
-└──────────────────────┘ │
-│        justified rows, ~120px tall,       │ matched line, word in    │
-│        each thumbnail at its own shape,   │ a marker band            │
-│        matches marked in yellow           │                          │
-│                                           │ Today at 2:32 PM         │
-│                                           │ Screenshot 2026-11-30.png│
-│                                           │ C:\…\Pictures\Screenshots│
-├───────────────────────────────────────────┴──────────────────────────┤
-│ 37 matches                      Enter Copy  Ctrl+Enter Open  Esc Close │ 36px footer
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -126,7 +132,7 @@ Sentence case everywhere. No capitals for labels, no tracking, no eyebrows.
   snips of one button all read correctly. Rows aim at 100px, so 3 to 4 tiles fit
   a row. Tile shapes are clamped to aspect ratios 0.6 to 2.0.
   - Ordinary and wide screenshots always show whole, never cut at the sides. A
-    shape wider than 2.0 sits centred on its `--card`.
+    shape wider than 2.0 sits centred, with clear space on either side.
   - Only tall scrolling screenshots (narrower than 0.6) fill their tile,
     cropped around the first matched word so its mark is always in view, or at
     their top when nothing matched (the recent view).
@@ -134,17 +140,20 @@ Sentence case everywhere. No capitals for labels, no tracking, no eyebrows.
   side. It is the focal point, so its picture is always larger than any tile.
   - The picture with its marks: wide images show whole, tall ones are cropped
     to 0.6 around the match, at most 260px tall.
-  - The file name, then the app and window title that were in front when it
-    was taken (the title marked where the search matched it), the friendly time
-    ("Today at 2:32 PM"), and the folder's short name ("Screenshots"). The full
-    path is the folder's tooltip, never printed. A screenshot without a clue
-    (found at startup, or taken in a private browser window) skips those lines.
+  - What tells screenshots apart comes first: the window title that was in
+    front when it was taken (marked where the search matched it), in the Lead
+    style. Then the app and the friendly time ("Code Editor, Yesterday at 1:34
+    PM"). Last, in the Key size, the file and its folder ("Screenshot …png in
+    Screenshots"), since a file name is mostly a timestamp; the full path is
+    its tooltip, never printed. A title that only repeats the app shows once,
+    and a screenshot without a clue (found at startup, or taken in a private
+    browser window) leads with its app or its file name.
   - Its tags, as small `--raised` chips with a remove button, then an "Add a
     tag" field. A tag the search matched is marked in `--marker`. While the
     field has focus, the tags used most with this screenshot's app are offered
     below it (up to 6, the typed start filters them); clicking one adds it.
-  - Below them, the screenshot's whole OCR text in a `--canvas` block that
-    fills the rest of the pane and scrolls on its own. It opens at the first
+  - Below them, a hairline, then the screenshot's whole OCR text, with no box
+    around it, filling the rest of the pane and scrolling on its own. It opens at the first
     match, with every match marked, and uses `dir="auto"`. With no text:
     "No text was found in this screenshot."
   - Below 760px window width the pane folds away.
@@ -163,11 +172,16 @@ Sentence case everywhere. No capitals for labels, no tracking, no eyebrows.
   rounded corners (`DWMWA_WINDOW_CORNER_PREFERENCE`); the shadow and the 1px
   frame come from Windows. The search row and footer drag the window. `Esc` or
   a click outside the window hides it.
-- **Layered surfaces, not Mica.** Three tones, lightest on top: the search row
-  on `--raised` with a faint shadow onto what's below, the preview pane and
-  footer on `--sheet`, and the results well on `--canvas`. 1px lines split them.
-  Mica would need a transparent window and page, adding repaint risk every time
-  the hidden window is shown, and Windows 10 doesn't have it.
+- **One tint, on Acrylic where Windows has it.** The search window and quick
+  tag pop up over whatever you were doing, so on Windows 11 22H2 and later
+  they sit on Windows' Acrylic (the transient-window system backdrop, as Start
+  uses) and their panes are layers of one tint, `--glass`, with the search row
+  a lighter `--glass-top` and hairlines between. The app turns the backdrop on
+  and tells the page with `init().backdrop`; the page then makes itself
+  translucent. Where Windows has no backdrop (Windows 10, older Windows 11) or
+  it fails, the same layout is painted solid. The tag review and Settings are
+  windows you stay in, so they stay solid. A transparent window can repaint
+  late when the hidden window is shown again: that is checked live.
 - **Placeholder** teaches the date search: "Type a word or a date, like
   “yesterday”" / "اكتب كلمة أو تاريخًا، مثل «امبارح»".
 
@@ -185,21 +199,22 @@ English because that is what the keys say.
 
 ## Components and states
 
-**Thumbnail tile.** 6px radius, no shadow, on its `--card`. A crisp 1px
-`--edge` line is drawn over the image (graphite at 16% in light, near-white at
-14% in dark), so every screenshot keeps an outline on either theme. There's no
+**Thumbnail tile.** No card behind it: the picture sits on the window, 3px
+corners, with a crisp 1px `--edge` line drawn on the picture itself (graphite at
+16% in light, near-white at 14% in dark), so every screenshot keeps an outline
+on either theme and an unusual shape leaves clear space, not a grey box. No
 dimming or overlay: every tile shows its screenshot as it is.
-- Hover: edge turns `--pencil`, and two small `--raised` labels appear: the
+- Hover: the edge turns `--pencil`, and two small `--raised` labels appear: the
   time at the bottom start corner ("2:32 PM", "Yesterday", "28 Nov") and the
   app that was in front at the bottom end corner ("Google Chrome"). A tile
   narrower than 150px keeps only the time.
-- Selected: 2px `--ink` ring, 3px outside the edge, so it never touches a
+- Selected: 2px `--ink` ring, 3px outside the tile, so it never touches a
   bright image.
-- Loading: the tile's shape filled with `--card`. No shimmer.
-- Missing image (file deleted since indexing): the shape with the file name
-  centred in `--pencil`.
-- Marks: one per matched word box, padded slightly past the word like a real
-  highlighter stroke, at least 3px tall so they stay visible on small tiles.
+- Loading: the picture's shape tinted `--placeholder`. No shimmer.
+- Missing image (file deleted since indexing): the shape on `--card` with the
+  file name centred in `--pencil`.
+- Marks: one marker stroke per matched word box (see the idea), padded slightly
+  past the word, at least 3px tall so they stay visible on small tiles.
 
 **Search row states.**
 - Indexing: `Reading 412 of 5,885` and a 2px `--ink` bar under the row.
@@ -277,10 +292,12 @@ first, so they can be tagged in one go.
   from Today at 8:10 PM". At the end: "12 of 12 selected" and a Select all /
   Select none text button.
 - **Cards** on `--canvas`: a grid of 200px+ cards. Each picture shows whole
-  (contain) on its `--card`, with a round check at the start corner (filled
-  `--ink` when selected) and the same 2px `--ink` ring as the search window.
-  Under it are its tags as chips, removable, or "No tags". **Every card starts
-  selected**, because tagging the whole session is the usual case.
+  (contain) in a faintly tinted (`--placeholder`) box, edged by its own pixels,
+  with a round check at the start corner (filled `--ink` when selected). Under
+  it are its tags as removable chips, or nothing. **Every card starts
+  selected**, because tagging the whole session is the usual case, so the
+  exception is what shows: a card left out fades to 45%, and no ring marks
+  the selected ones.
 - **Footer** (`--sheet`): "Tag the selected:", then suggested tags (`+` chips:
   the tags used most with this game) and an "Add a tag" field, which apply to
   every selected card. At the end are Skip and Save. Save is the only filled
@@ -302,13 +319,14 @@ instead of search. At any other time the hotkey opens search as always.
 - **Window:** frameless with rounded corners like the search window, centred
   on the game's monitor, not in the taskbar. Created on first use, then hidden
   and kept, like the search window.
-- **Body** (`--raised`): the picture (136px wide, contain, on `--card`) at the
+- **Body** (`--glass`, over Acrylic like the search window): the picture
+  (136px wide, contain, in a faintly tinted box) at the
   start. Next to it: "Tag this screenshot", then "Arena, Today at 8:10 PM" in
   `--pencil`, its tags as removable chips, then the "Add a tag" field with up
   to five `+` suggestions (the tags used most with this game).
 - **Each tag is saved the moment it's added** (Enter or a suggestion), and a
   removed one at once too. There is no Save button.
-- **Footer** (`--sheet`): `Enter` Add tag, `Esc` Back to the game. At the end,
+- **Footer** (a hairline above it): `Enter` Add tag, `Esc` Back to the game. At the end,
   a "`Ctrl+F` Search instead" text button.
 - **Keys:** `Enter` adds the typed tag; with nothing typed it closes. `Esc`
   closes. `Ctrl+F` hides the box and opens search. Closing gives the focus
