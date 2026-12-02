@@ -174,6 +174,7 @@ fn setup(app: &mut tauri::App) -> Result<(), String> {
         folders_from_env,
         no_ocr: started.no_ocr,
         windows_build: system::windows_build().unwrap_or(u32::MAX),
+        backdrop: Mutex::new(std::collections::HashSet::new()),
         shortcut: Mutex::new(Shortcut::default()),
         shown_at: Mutex::new(None),
         last_shot: Mutex::new(None),

@@ -107,6 +107,7 @@ fn show(app: &AppHandle, id: i64) {
         *lock(&state.shown_at) = Some(Instant::now());
     }
     window::place(app, &window);
+    window::refresh_theme(app, &window);
     let _ = window.show();
     let _ = window.set_focus();
     let _ = app.emit_to(LABEL, "quick-tag", ());
@@ -119,6 +120,7 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .map(|state| state.data_dir.join("WebView2"));
     let mut builder =
         WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("quicktag.html".into()))
+            .transparent(window::backdrop_wanted(app))
             .title("Lakta")
             .inner_size(WIDTH, HEIGHT)
             .resizable(false)
@@ -135,6 +137,7 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     }
     let window = builder.build()?;
     window::style(&window);
+    window::apply_backdrop(app, &window);
 
     let handle = app.clone();
     window.on_window_event(move |event| {

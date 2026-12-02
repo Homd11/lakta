@@ -39,6 +39,7 @@ pub fn show(app: &AppHandle) {
         return;
     };
     place(app, &window);
+    refresh_theme(app, &window);
     if let Some(state) = app.try_state::<AppState>() {
         *lock(&state.shown_at) = Some(Instant::now());
     }
@@ -96,6 +97,7 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .try_state::<AppState>()
         .map(|state| state.data_dir.join("WebView2"));
     let mut builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
+        .transparent(backdrop_wanted(app))
         .title("Lakta")
         .inner_size(WIDTH, HEIGHT)
         .min_inner_size(600.0, 400.0)
@@ -111,6 +113,7 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     }
     let window = builder.build()?;
     style(&window);
+    apply_backdrop(app, &window);
 
     let handle = app.clone();
     window.on_window_event(move |event| {
@@ -124,6 +127,49 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         }
     });
     Ok(window)
+}
+
+/// Whether a build of Windows can show the Acrylic backdrop. An unknown
+/// build (`u32::MAX`, see `main`) is not trusted: a transparent window
+/// without a backdrop would show the desktop through the page.
+pub(crate) fn backdrop_for_build(build: u32) -> bool {
+    build != u32::MAX && lakta_windows::window_frame::backdrop_supported(build)
+}
+
+/// Whether the windows with a backdrop should be built transparent.
+pub(crate) fn backdrop_wanted(app: &AppHandle) -> bool {
+    app.try_state::<AppState>()
+        .is_some_and(|state| backdrop_for_build(state.windows_build))
+}
+
+/// Gives a just-built transparent window its Acrylic backdrop and remembers
+/// whether it took, for `init`.
+pub(crate) fn apply_backdrop(app: &AppHandle, window: &WebviewWindow) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    if !backdrop_for_build(state.windows_build) {
+        return;
+    }
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    let dark = !lakta_windows::window_frame::apps_use_light_theme();
+    if lakta_windows::window_frame::apply_backdrop(hwnd.0 as isize, dark) {
+        lock(&state.backdrop).insert(window.label().to_owned());
+    }
+}
+
+/// Re-reads the Windows theme for a window with a backdrop, so a change
+/// since it was last shown shows in the Acrylic tint.
+pub(crate) fn refresh_theme(app: &AppHandle, window: &WebviewWindow) {
+    let has_backdrop = app
+        .try_state::<AppState>()
+        .is_some_and(|state| lock(&state.backdrop).contains(window.label()));
+    if let (true, Ok(hwnd)) = (has_backdrop, window.hwnd()) {
+        let dark = !lakta_windows::window_frame::apps_use_light_theme();
+        lakta_windows::window_frame::set_dark(hwnd.0 as isize, dark);
+    }
 }
 
 /// What every frameless window of ours needs after it is built: rounded
@@ -195,4 +241,18 @@ pub(crate) fn place(app: &AppHandle, window: &WebviewWindow) {
     );
     let (x, y) = window_position(rects[index], width, height);
     let _ = window.set_position(PhysicalPosition::new(x, y));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::backdrop_for_build;
+
+    #[test]
+    fn the_backdrop_is_gated_on_a_known_supported_build() {
+        assert!(!backdrop_for_build(22000));
+        assert!(backdrop_for_build(22621));
+        assert!(backdrop_for_build(26100));
+        // `main` uses u32::MAX when the build can't be read.
+        assert!(!backdrop_for_build(u32::MAX));
+    }
 }

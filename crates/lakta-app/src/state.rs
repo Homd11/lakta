@@ -1,5 +1,6 @@
 //! What the commands, the protocol, the tray and the hotkey share.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -47,6 +48,9 @@ pub struct AppState {
     pub folders_from_env: bool,
     pub no_ocr: bool,
     pub windows_build: u32,
+    /// Labels of the windows whose Acrylic backdrop took; the page paints
+    /// itself translucent only there.
+    pub backdrop: Mutex<HashSet<String>>,
     pub shortcut: Mutex<Shortcut>,
     /// When the search window was last shown, to tell its own focus
     /// changes from a click outside.

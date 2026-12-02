@@ -209,6 +209,9 @@ pub struct InitDto {
     keys: Vec<&'static str>,
     notices: Vec<&'static str>,
     folders: Vec<String>,
+    /// True only when the Acrylic backdrop took for the window that asked:
+    /// the page then paints translucent backgrounds.
+    backdrop: bool,
 }
 
 /// One entry of the reply to `marks()`.
@@ -219,7 +222,10 @@ pub struct MarksDto {
 }
 
 #[tauri::command]
-pub async fn init(state: State<'_, AppState>) -> Result<InitDto, String> {
+pub async fn init(
+    state: State<'_, AppState>,
+    window: tauri::WebviewWindow,
+) -> Result<InitDto, String> {
     let (dismissed, hotkey_failed) = (
         lock(&state.settings).dismissed_notices.clone(),
         lock(&state.shortcut).label.is_none(),
@@ -238,6 +244,7 @@ pub async fn init(state: State<'_, AppState>) -> Result<InitDto, String> {
         .iter()
         .map(|folder| folder.display().to_string())
         .collect(),
+        backdrop: lock(&state.backdrop).contains(window.label()),
     })
 }
 
@@ -456,6 +463,19 @@ mod tests {
             title_highlights: Vec::new(),
             tags: vec!["Ace".to_owned()],
         }
+    }
+
+    #[test]
+    fn init_reports_whether_the_backdrop_took() {
+        let dto = InitDto {
+            language: "en-US".to_owned(),
+            keys: Vec::new(),
+            notices: Vec::new(),
+            folders: Vec::new(),
+            backdrop: true,
+        };
+
+        assert_eq!(serde_json::to_value(dto).unwrap()["backdrop"], true);
     }
 
     #[test]
