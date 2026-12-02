@@ -147,7 +147,8 @@ Sentence case everywhere. No capitals for labels, no tracking, no eyebrows.
     Screenshots"), since a file name is mostly a timestamp; the full path is
     its tooltip, never printed. A title that only repeats the app shows once,
     and a screenshot without a clue (found at startup, or taken in a private
-    browser window) leads with its app or its file name.
+    browser window) leads with its app, or with its file name; the file
+    line then names only the folder.
   - Its tags, as small `--raised` chips with a remove button, then an "Add a
     tag" field. A tag the search matched is marked in `--marker`. While the
     field has focus, the tags used most with this screenshot's app are offered
@@ -209,7 +210,8 @@ dimming or overlay: every tile shows its screenshot as it is.
   app that was in front at the bottom end corner ("Google Chrome"). A tile
   narrower than 150px keeps only the time.
 - Selected: 2px `--ink` ring, 3px outside the tile, so it never touches a
-  bright image.
+  bright image, and a faint `--placeholder` tint inside, so a very wide snip,
+  centred in a taller tile, still sits in something.
 - Loading: the picture's shape tinted `--placeholder`. No shimmer.
 - Missing image (file deleted since indexing): the shape on `--card` with the
   file name centred in `--pencil`.

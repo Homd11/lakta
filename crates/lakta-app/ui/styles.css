@@ -62,7 +62,7 @@
    through blurred. */
 html.acrylic { --glass: rgb(246 247 250 / 0.78); --glass-top: rgb(255 255 255 / 0.5); }
 html.acrylic[data-theme="dark"] { --glass: rgb(28 30 36 / 0.8); --glass-top: rgb(255 255 255 / 0.04); }
-html.acrylic, html.acrylic body { background: transparent; }
+html.acrylic { background: transparent; }
 
 /* Arabic letters read smaller at the same size and need taller lines. */
 :root:lang(ar) {
@@ -259,6 +259,9 @@ body {
 .tile[aria-selected="true"] {
   outline: 2px solid var(--ink);
   outline-offset: 3px;
+  /* A very wide snip sits centred in a taller tile: the tint gives its ring
+     something to enclose. */
+  background: var(--placeholder);
 }
 
 /* app.js sizes and places the image: whole for ordinary screenshots,

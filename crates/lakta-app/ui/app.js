@@ -502,7 +502,7 @@ function renderPreview() {
     el("p", { class: "when" }, [el("bdi", { text: title && hit.app ? t("preview.source", { app: hit.app, when }) : when })]),
     // The full path is in the tooltip.
     el("p", { class: "folder", title: hit.path }, [
-      el("bdi", { text: t("preview.fileIn", { name: hit.name, folder: shortFolder(hit.folder) }) }),
+      el("bdi", { text: title || hit.app ? t("preview.fileIn", { name: hit.name, folder: shortFolder(hit.folder) }) : shortFolder(hit.folder) }),
     ]),
   ]);
   const text = el("p", { class: "ocr-text", dir: "auto" });
