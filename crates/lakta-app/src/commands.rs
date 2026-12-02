@@ -230,11 +230,14 @@ pub async fn init(state: State<'_, AppState>) -> Result<InitDto, String> {
         language: state.language.clone(),
         keys: vec!["copy", "copyText", "open", "reveal", "close"],
         notices: notices::select(build, &dismissed, state.no_ocr, hotkey_failed),
-        folders: state
-            .folders
-            .iter()
-            .map(|folder| folder.display().to_string())
-            .collect(),
+        folders: if state.folders_from_env {
+            state.default_folders.clone()
+        } else {
+            lock(&state.settings).watched(&state.default_folders)
+        }
+        .iter()
+        .map(|folder| folder.display().to_string())
+        .collect(),
     })
 }
 

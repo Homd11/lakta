@@ -13,6 +13,8 @@ mod quicktag;
 mod review;
 mod route;
 mod settings;
+mod settings_api;
+mod settings_window;
 mod shortcut;
 mod state;
 mod strings;
@@ -34,9 +36,14 @@ use crate::strings::Strings;
 fn main() {
     let pictures = protocol::Pool::new();
     let app = tauri::Builder::default()
-        // A second launch shows the first instance's window and exits.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            window::show_soon(app);
+        // A second launch shows the first instance's window and exits;
+        // with `--settings`, the Settings window.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if settings_window::wants_settings(&args) {
+                settings_window::open_soon(app);
+            } else {
+                window::show_soon(app);
+            }
         }))
         .register_asynchronous_uri_scheme_protocol("lakta", move |context, request, responder| {
             let app = context.app_handle().clone();
@@ -66,6 +73,16 @@ fn main() {
             commands::quick_tag,
             commands::close_quick_tag,
             commands::search_instead,
+            settings_api::get_settings,
+            settings_api::set_setting,
+            settings_api::set_hotkey,
+            settings_api::add_folder,
+            settings_api::remove_folder,
+            settings_api::skip_folder,
+            settings_api::unskip_folder,
+            settings_api::clear_index,
+            settings_api::remove_from_search,
+            settings_api::restart_app,
         ])
         .setup(|app| setup(app).map_err(Into::into))
         .build(tauri::generate_context!());
@@ -93,18 +110,33 @@ fn setup(app: &mut tauri::App) -> Result<(), String> {
     std::fs::create_dir_all(&data_dir)
         .map_err(|error| format!("{}: {error}", data_dir.display()))?;
     let settings = Settings::load(&data_dir.join("settings.json"));
-    let folders = config::watched_folders();
+    // The folders: `LAKTA_FOLDERS` beats what the user saved, which beats
+    // the defaults (Screenshots, and Captures when it exists).
+    let default_folders = config::watched_folders();
+    let folders_from_env = config::folders_from_env().is_some();
+    let (folders, skipped) = if folders_from_env {
+        (default_folders.clone(), Vec::new())
+    } else {
+        (
+            settings.watched(&default_folders),
+            settings.skipped_folders.iter().map(Into::into).collect(),
+        )
+    };
 
     // The indexing thread creates the database, so the searchers (which only
     // read) are opened after it reports ready.
     let publisher = handle.clone();
     let opener = handle.clone();
     let spotter = handle.clone();
-    let overrides = settings.game_overrides.clone();
     let started = indexer::start(
-        data_dir.join("lakta.db"),
-        folders.clone(),
-        overrides,
+        indexer::Options {
+            db: data_dir.join("lakta.db"),
+            folders,
+            limit_to_folders: !folders_from_env && settings.folders.is_some(),
+            skipped,
+            game_overrides: settings.game_overrides.clone(),
+            ocr_languages: settings.ocr_languages.clone(),
+        },
         move |status| {
             if let Some(state) = publisher.try_state::<AppState>() {
                 *lock(&state.status) = status.clone();
@@ -121,21 +153,25 @@ fn setup(app: &mut tauri::App) -> Result<(), String> {
     // Windows Runtime calls initialise COM on the calling thread as
     // multithreaded, which would make the main thread's window creation
     // (OLE, single-threaded) panic. So ask from a thread of its own.
-    let language = std::thread::spawn(ocr::preferred_languages)
+    let windows_language = std::thread::spawn(ocr::preferred_languages)
         .join()
         .ok()
         .and_then(Result::ok)
         .and_then(|tags| tags.into_iter().next())
         .unwrap_or_else(|| "en-US".to_owned());
+    // The user's choice of language beats Windows' (it takes a restart).
+    let language = settings::effective_language(&settings.language, &windows_language);
     app.manage(AppState {
         searcher: Mutex::new(open()?),
         picture_searcher: Mutex::new(open()?),
         tagger: Mutex::new(Tagger::open(&data_dir.join("lakta.db")).map_err(|e| e.to_string())?),
         strings: Strings::for_language(&language),
         language,
+        started_language_setting: settings.language.clone(),
         status: Mutex::new(StatusDto::idle()),
         indexer: started.handle,
-        folders,
+        default_folders,
+        folders_from_env,
         no_ocr: started.no_ocr,
         windows_build: system::windows_build().unwrap_or(u32::MAX),
         shortcut: Mutex::new(Shortcut::default()),
@@ -160,6 +196,11 @@ fn setup(app: &mut tauri::App) -> Result<(), String> {
         // open the window once: its notice says what happened and points to
         // the tray menu, where another shortcut can be picked.
         window::show_soon(&handle);
+    }
+
+    // Started with `--settings` (the first launch): open the window too.
+    if settings_window::wants_settings(&std::env::args().collect::<Vec<_>>()) {
+        settings_window::open_soon(&handle);
     }
 
     let pruner = handle.clone();

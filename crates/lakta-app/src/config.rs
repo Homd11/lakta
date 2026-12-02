@@ -24,11 +24,7 @@ pub fn data_dir() -> Result<PathBuf, String> {
 /// The folders to watch: `LAKTA_FOLDERS`, or the Screenshots folder plus
 /// Game Bar's captures folder when it exists.
 pub fn watched_folders() -> Vec<PathBuf> {
-    if let Some(list) = std::env::var("LAKTA_FOLDERS")
-        .ok()
-        .map(|text| parse_folder_list(&text))
-        .filter(|list| !list.is_empty())
-    {
+    if let Some(list) = folders_from_env() {
         return list;
     }
     let Ok(screenshots) = folders::screenshots() else {
@@ -36,6 +32,15 @@ pub fn watched_folders() -> Vec<PathBuf> {
     };
     let captures = folders::captures().ok();
     watch_folders(&[], &screenshots, captures.as_deref(), |path| path.is_dir())
+}
+
+/// The folders `LAKTA_FOLDERS` names, if it names any. While it is set the
+/// folder settings can't be changed.
+pub fn folders_from_env() -> Option<Vec<PathBuf>> {
+    std::env::var("LAKTA_FOLDERS")
+        .ok()
+        .map(|text| parse_folder_list(&text))
+        .filter(|list| !list.is_empty())
 }
 
 /// `C:\a;D:\b` as a list of folders; empty pieces are ignored.

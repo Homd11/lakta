@@ -11,7 +11,7 @@ use crate::indexer::Control;
 use crate::progress::StatusDto;
 use crate::state::{AppState, lock};
 use crate::strings::{TrayLabels, game_tooltip, tooltip};
-use crate::{review, shortcut, window};
+use crate::{review, settings_window, shortcut, window};
 
 const ICON: &[u8] = include_bytes!("../icons/tray.png");
 const HOTKEY_PREFIX: &str = "hotkey:";
@@ -35,7 +35,7 @@ pub fn build(app: &AppHandle, state: &AppState) -> tauri::Result<()> {
     let search = MenuItem::with_id(app, "search", &labels.search, true, None::<&str>)?;
     let pause = MenuItem::with_id(app, "pause", &labels.pause_or_resume, true, None::<&str>)?;
     let review = MenuItem::with_id(app, "review", &labels.review, true, None::<&str>)?;
-    let settings = MenuItem::with_id(app, "settings", &labels.settings, false, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "settings", &labels.settings, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", &labels.quit, true, None::<&str>)?;
 
     let mut menu = MenuBuilder::new(app)
@@ -90,6 +90,7 @@ fn on_menu(app: &AppHandle, id: &str) {
     match id {
         "search" => window::show_soon(app),
         "review" => review::open_soon(app, None, true),
+        "settings" => settings_window::open_soon(app),
         "pause" => {
             if let Some(state) = app.try_state::<AppState>() {
                 let paused = lock(&state.status).state == "paused";

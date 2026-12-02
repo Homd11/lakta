@@ -9,8 +9,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use lakta_core::engine::{Engine, Outcome, WindowEvent};
-use lakta_core::lang::default_ocr_languages;
-use lakta_core::pool::{WorkerPool, default_workers, pump};
+use lakta_core::lang::chosen_ocr_languages;
+use lakta_core::pool::{WorkerPool, default_workers, drain, pump};
 use lakta_windows::files::WindowsFiles;
 use lakta_windows::foreground::{self, ForegroundTracker};
 use lakta_windows::ocr::{self, WindowsRecognizer};
@@ -22,10 +22,21 @@ use crate::progress::{Gate, StatusDto};
 use crate::review;
 
 /// Asks from the tray and the window.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub enum Control {
     Pause,
     Resume,
+    /// The user's per-app game choices changed.
+    Games(HashMap<String, bool>),
+    /// The folders to read or to leave out changed.
+    Scope {
+        watched: Vec<PathBuf>,
+        skipped: Vec<PathBuf>,
+    },
+    /// The OCR languages turned on changed.
+    Languages(Vec<String>),
+    /// Forget everything read, answer on the sender, then read it all again.
+    Clear(Sender<()>),
 }
 
 /// How the rest of the app talks to the thread.
@@ -51,13 +62,25 @@ pub struct Started {
     pub no_ocr: bool,
 }
 
+/// What the thread starts with.
+pub struct Options {
+    pub db: PathBuf,
+    /// The folders to watch.
+    pub folders: Vec<PathBuf>,
+    /// Remove records outside `folders`: only for the user's own list, not
+    /// the defaults or `LAKTA_FOLDERS`.
+    pub limit_to_folders: bool,
+    pub skipped: Vec<PathBuf>,
+    pub game_overrides: HashMap<String, bool>,
+    /// The OCR languages the user turned on; `None` for the default.
+    pub ocr_languages: Option<Vec<String>>,
+}
+
 /// Starts the thread and waits until the database exists and the folders are
 /// being watched. `publish` receives status changes (at most about twice a
 /// second) from the thread.
 pub fn start(
-    db: PathBuf,
-    folders: Vec<PathBuf>,
-    game_overrides: HashMap<String, bool>,
+    options: Options,
     publish: impl Fn(StatusDto) + Send + 'static,
     review: impl Fn(i64) + Send + 'static,
     taken: impl Fn(i64) + Send + 'static,
@@ -68,9 +91,7 @@ pub fn start(
         .name("lakta-indexer".to_owned())
         .spawn(move || {
             thread_main(
-                &db,
-                &folders,
-                game_overrides,
+                options,
                 controls,
                 control_rx,
                 &ready_tx,
@@ -85,14 +106,32 @@ pub fn start(
         .map_err(|_| "the indexing thread stopped while starting".to_owned())?
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one thread entry point; a struct would only rename the arguments"
-)]
+/// Answers the requests that need only the engine, for a thread with nothing
+/// to read with (no OCR language, or no workers): searching what is already
+/// indexed still works, and so do clearing and the folder limits. Returns
+/// when the app exits (the sender lives in `Handle`).
+fn park(engine: &Engine<WindowsRecognizer>, control_rx: &Receiver<Control>) {
+    while let Ok(control) = control_rx.recv() {
+        match control {
+            Control::Clear(done) => {
+                if let Err(error) = engine.clear_index() {
+                    eprintln!("Indexing problem: {error}");
+                }
+                let _ = done.send(());
+            }
+            Control::Scope { watched, skipped } => {
+                if let Err(error) = engine.set_scope(Some(&watched), &skipped) {
+                    eprintln!("Indexing problem: {error}");
+                }
+            }
+            Control::Games(overrides) => engine.set_game_overrides(overrides),
+            Control::Pause | Control::Resume | Control::Languages(_) => {}
+        }
+    }
+}
+
 fn thread_main(
-    db: &Path,
-    configured: &[PathBuf],
-    game_overrides: HashMap<String, bool>,
+    options: Options,
     controls: Sender<Control>,
     control_rx: Receiver<Control>,
     ready: &Sender<Result<Started, String>>,
@@ -100,11 +139,19 @@ fn thread_main(
     review: Box<dyn Fn(i64) + Send>,
     taken: Box<dyn Fn(i64) + Send>,
 ) {
+    let Options {
+        db,
+        folders: configured,
+        limit_to_folders,
+        skipped,
+        game_overrides,
+        ocr_languages,
+    } = options;
     // The engine only decides and stores; OCR runs on the workers.
     let engine = match WindowsRecognizer::new(&[])
         .map_err(|error| error.to_string())
         .and_then(|recognizer| {
-            Engine::open(db, recognizer, WindowsClock).map_err(|error| error.to_string())
+            Engine::open(&db, recognizer, WindowsClock).map_err(|error| error.to_string())
         }) {
         Ok(engine) => {
             engine.set_game_overrides(game_overrides);
@@ -115,13 +162,22 @@ fn thread_main(
             return;
         }
     };
+    let limit = limit_to_folders.then_some(configured.as_slice());
+    match engine.set_scope(limit, &skipped) {
+        Ok(0) => {}
+        Ok(removed) => {
+            eprintln!("{removed} screenshots are out of bounds; removed from the index.")
+        }
+        Err(error) => eprintln!("Indexing problem: {error}"),
+    }
 
     let languages = ocr::installed_languages()
         .and_then(|installed| Ok((installed, ocr::preferred_languages()?)))
-        .map(|(installed, preferred)| default_ocr_languages(&installed, &preferred))
+        .map(|(installed, preferred)| {
+            chosen_ocr_languages(ocr_languages.as_deref(), &installed, &preferred)
+        })
         .unwrap_or_default();
     if languages.is_empty() {
-        // Searching what is already indexed still works; nothing new is read.
         let _ = ready.send(Ok(Started {
             handle: Handle {
                 controls,
@@ -130,14 +186,13 @@ fn thread_main(
             no_ocr: true,
         }));
         publish(StatusDto::idle());
-        // Park until the app exits (the sender lives in `Handle`).
-        while control_rx.recv().is_ok() {}
+        park(&engine, &control_rx);
         return;
     }
 
     // A folder that can't be watched is reported here, once. The periodic
     // reconcile below still picks up its files.
-    let started = WatchedFolders::start(configured).or_else(|error| {
+    let started = WatchedFolders::start(&configured).or_else(|error| {
         eprintln!("Could not watch your folders ({error}); checking them every few minutes.");
         WatchedFolders::start(&[])
     });
@@ -160,12 +215,13 @@ fn thread_main(
     }));
 
     let workers = default_workers(std::thread::available_parallelism().map_or(1, usize::from));
-    let pool = match WorkerPool::start(workers, move || ocr::background_recognizer(&languages)) {
+    let tags = languages.clone();
+    let pool = match WorkerPool::start(workers, move || ocr::background_recognizer(&tags)) {
         Ok(pool) => pool,
         Err(message) => {
             eprintln!("Could not start the OCR workers: {message}");
             publish(StatusDto::idle());
-            while control_rx.recv().is_ok() {}
+            park(&engine, &control_rx);
             return;
         }
     };
@@ -183,7 +239,8 @@ fn thread_main(
     let mut run = Loop {
         engine,
         pool,
-        configured: configured.to_vec(),
+        configured,
+        languages,
         control_rx,
         window_rx,
         _tracker: tracker.ok(),
@@ -205,6 +262,8 @@ const SESSION_CHECK: Duration = Duration::from_secs(5);
 const ERROR_RECONCILE: Duration = Duration::from_secs(5);
 /// The most often the status is published.
 const PUBLISH_EVERY: Duration = Duration::from_millis(500);
+/// How long a swap of OCR workers waits for a result of the old ones.
+const SWAP_PATIENCE: Duration = Duration::from_secs(30);
 /// How long to wait for an OCR result when workers are busy.
 const PUMP_WAIT: Duration = Duration::from_millis(50);
 
@@ -212,6 +271,8 @@ struct Loop {
     engine: Engine<WindowsRecognizer>,
     pool: WorkerPool,
     configured: Vec<PathBuf>,
+    /// The OCR languages the workers read with.
+    languages: Vec<String>,
     control_rx: Receiver<Control>,
     /// Foreground-window changes from the tracker.
     window_rx: Receiver<WindowEvent>,
@@ -292,6 +353,12 @@ impl Loop {
                 match control {
                     Control::Pause => self.engine.pause(),
                     Control::Resume => self.engine.resume(),
+                    Control::Games(overrides) => self.engine.set_game_overrides(overrides),
+                    Control::Scope { watched, skipped } => {
+                        self.apply_scope(folders, watched, &skipped);
+                    }
+                    Control::Languages(languages) => self.apply_languages(languages),
+                    Control::Clear(done) => self.clear(done),
                 }
             }
 
@@ -314,19 +381,7 @@ impl Loop {
             match pump(&self.engine, &self.pool, PUMP_WAIT) {
                 Ok(outcomes) => {
                     busy = self.engine.status().in_flight > 0 || !outcomes.is_empty();
-                    if outcomes.iter().any(wrote_to_the_index) {
-                        self.error = None;
-                    }
-                    for outcome in &outcomes {
-                        match outcome {
-                            Outcome::Failed { path, message } => {
-                                // The file's name only, never what is in it.
-                                eprintln!("failed: {} ({message})", file_name(path));
-                            }
-                            Outcome::TakenInGame { id } => (self.taken)(*id),
-                            _ => {}
-                        }
-                    }
+                    self.report(&outcomes);
                 }
                 Err(error) => {
                     eprintln!("Saving to the index failed: {error}");
@@ -342,6 +397,94 @@ impl Loop {
                 publish(dto.clone());
                 published = Some(dto);
             }
+        }
+    }
+
+    /// Clears the error flag after a write, logs failures and tells the app
+    /// of screenshots taken in a game.
+    fn report(&mut self, outcomes: &[Outcome]) {
+        if outcomes.iter().any(wrote_to_the_index) {
+            self.error = None;
+        }
+        for outcome in outcomes {
+            match outcome {
+                Outcome::Failed { path, message } => {
+                    // The file's name only, never what is in it.
+                    eprintln!("failed: {} ({message})", file_name(path));
+                }
+                Outcome::TakenInGame { id } => (self.taken)(*id),
+                _ => {}
+            }
+        }
+    }
+
+    /// The folders to read or leave out changed: apply it at once. Records
+    /// out of bounds leave the index, folders start or stop being watched,
+    /// and everything watched is checked again, which reads the files of
+    /// a new folder (or one no longer skipped) and none that stay out.
+    fn apply_scope(
+        &mut self,
+        folders: &mut WatchedFolders,
+        watched: Vec<PathBuf>,
+        skipped: &[PathBuf],
+    ) {
+        match self.engine.set_scope(Some(&watched), skipped) {
+            Ok(removed) => eprintln!(
+                "Folders changed: watching {}, skipping {}; {removed} screenshots left the index.",
+                watched.len(),
+                skipped.len()
+            ),
+            Err(error) => {
+                eprintln!("Indexing problem: {error}");
+                self.error = Some("write".to_owned());
+            }
+        }
+        for folder in folders.set_folders(&watched) {
+            eprintln!("Now watching {}", folder.display());
+        }
+        self.configured = watched;
+        self.reconcile(&self.configured.clone());
+    }
+
+    /// Reads with other OCR languages from now on. The new workers start
+    /// first; the jobs the old ones have are then finished and stored, and
+    /// the old ones are dropped. If the new ones can't start, nothing changes.
+    fn apply_languages(&mut self, languages: Vec<String>) {
+        if languages.is_empty() || languages == self.languages {
+            return;
+        }
+        let tags = languages.clone();
+        let started = WorkerPool::start(self.pool.workers(), move || {
+            ocr::background_recognizer(&tags)
+        });
+        let new_pool = match started {
+            Ok(pool) => pool,
+            Err(message) => {
+                eprintln!("Could not switch OCR languages: {message}");
+                return;
+            }
+        };
+        match drain(&self.engine, &self.pool, SWAP_PATIENCE) {
+            Ok(outcomes) => self.report(&outcomes),
+            Err(error) => self.note(Err(error)),
+        }
+        self.pool = new_pool;
+        eprintln!(
+            "Reading with {} OCR languages from now on.",
+            languages.len()
+        );
+        self.languages = languages;
+    }
+
+    /// Forgets everything read, tells the caller, and reads it all again.
+    fn clear(&mut self, done: Sender<()>) {
+        let result = self.engine.clear_index();
+        let cleared = result.is_ok();
+        self.note(result);
+        let _ = done.send(());
+        if cleared {
+            eprintln!("The index was cleared; reading the folders again.");
+            self.reconcile(&self.configured.clone());
         }
     }
 

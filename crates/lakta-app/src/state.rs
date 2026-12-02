@@ -35,8 +35,16 @@ pub struct AppState {
     pub status: Mutex<StatusDto>,
     pub indexer: indexer::Handle,
     pub strings: Strings,
+    /// The language the window and tray speak (see `effective_language`).
     pub language: String,
-    pub folders: Vec<PathBuf>,
+    /// The language setting this run started with: a different one now
+    /// means a restart is needed.
+    pub started_language_setting: String,
+    /// The folders read when the user has not chosen any (Screenshots and
+    /// Captures), or `LAKTA_FOLDERS`.
+    pub default_folders: Vec<PathBuf>,
+    /// `LAKTA_FOLDERS` sets the folders: the folder settings are read-only.
+    pub folders_from_env: bool,
     pub no_ocr: bool,
     pub windows_build: u32,
     pub shortcut: Mutex<Shortcut>,

@@ -81,6 +81,16 @@ pub fn hide(app: &AppHandle) {
     }
 }
 
+/// "Keep the search window ready" was just turned off: a window sitting
+/// hidden is destroyed now, not at its next hiding. One in use stays.
+pub fn drop_if_hidden(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(LABEL) {
+        if !window.is_visible().unwrap_or(true) {
+            let _ = window.destroy();
+        }
+    }
+}
+
 fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let data_dir = app
         .try_state::<AppState>()

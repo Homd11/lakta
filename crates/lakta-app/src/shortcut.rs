@@ -32,6 +32,39 @@ pub fn register(app: &AppHandle, hotkey: Hotkey) -> bool {
     true
 }
 
+/// Puts `started` in `slot`, dropping what was there only if there is
+/// something to put: a shortcut that can't be registered leaves the old
+/// one working.
+fn replace_if_started<T>(slot: &mut Option<T>, started: Option<T>) -> bool {
+    match started {
+        Some(new) => {
+            *slot = Some(new);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Switches to `hotkey` while the current shortcut stays registered, so that
+/// if another app owns the new one, nothing is lost. `false` if it couldn't
+/// be registered.
+pub fn change(app: &AppHandle, hotkey: Hotkey) -> bool {
+    let Some(state) = app.try_state::<AppState>() else {
+        return false;
+    };
+    let mut shortcut = lock(&state.shortcut);
+    if shortcut.label.as_deref() == Some(hotkey.label().as_str()) {
+        return true;
+    }
+    let handle = app.clone();
+    let started = hotkey::listen(hotkey, move || quicktag::on_hotkey(&handle));
+    if !replace_if_started(&mut shortcut.listener, started) {
+        return false;
+    }
+    shortcut.label = Some(hotkey.label());
+    true
+}
+
 /// The candidates that are free on this PC right now, other than `taken`.
 pub fn free_candidates(taken: &str) -> Vec<String> {
     CANDIDATES
@@ -45,12 +78,17 @@ pub fn free_candidates(taken: &str) -> Vec<String> {
 
 /// The user picked `label` in the tray's Shortcut menu: register and keep it.
 pub fn pick(app: &AppHandle, label: &str) {
-    let Some(hotkey) = parse_hotkey(label) else {
-        return;
-    };
-    if !register(app, hotkey) {
+    if let Some(hotkey) = parse_hotkey(label) {
         // Taken in the meantime: the menu stays so they can pick another.
-        return;
+        set(app, hotkey);
+    }
+}
+
+/// Registers `hotkey` in place of the current shortcut, then saves it and
+/// shows it in the tray. `false` (and nothing changed) if another app owns it.
+pub fn set(app: &AppHandle, hotkey: Hotkey) -> bool {
+    if !change(app, hotkey) {
+        return false;
     }
     if let Some(state) = app.try_state::<AppState>() {
         let mut settings = lock(&state.settings);
@@ -60,4 +98,51 @@ pub fn pick(app: &AppHandle, label: &str) {
         }
     }
     tray::shortcut_registered(app);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Records when it is dropped, like a registered shortcut releasing it.
+    struct Released<'a>(&'a std::cell::Cell<bool>);
+
+    impl Drop for Released<'_> {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+
+    #[test]
+    fn a_shortcut_that_cannot_be_registered_leaves_the_old_one_working() {
+        let released = std::cell::Cell::new(false);
+        let mut slot = Some(Released(&released));
+
+        assert!(!replace_if_started(&mut slot, None));
+
+        assert!(slot.is_some());
+        assert!(!released.get(), "the old shortcut was released");
+    }
+
+    #[test]
+    fn a_new_shortcut_replaces_the_old_one_and_releases_it() {
+        let (old, new) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+        let mut slot = Some(Released(&old));
+
+        assert!(replace_if_started(&mut slot, Some(Released(&new))));
+
+        assert!(old.get(), "the old shortcut is released");
+        assert!(!new.get());
+        assert!(slot.is_some());
+    }
+
+    #[test]
+    fn a_shortcut_can_be_set_when_there_was_none() {
+        let released = std::cell::Cell::new(false);
+        let mut slot: Option<Released<'_>> = None;
+
+        assert!(replace_if_started(&mut slot, Some(Released(&released))));
+        assert!(slot.is_some());
+    }
 }
