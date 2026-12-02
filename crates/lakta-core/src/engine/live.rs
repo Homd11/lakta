@@ -223,13 +223,50 @@ impl FileProbe for NoFiles {
     }
 }
 
-fn key(path: &Path) -> String {
-    path.to_string_lossy().to_lowercase()
+/// The one form every path is compared in: Unicode lower case (SQLite's
+/// `NOCASE` folds ASCII only, so it is never used to compare), one kind of
+/// slash, and no trailing slash. Queue keys, folder tests and the
+/// removed-from-search list all use it.
+pub(super) fn key(path: &Path) -> String {
+    path.to_string_lossy()
+        .to_lowercase()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_owned()
 }
 
-/// A folder path compared the way Windows does: no case, no trailing slash.
+/// A folder's key: the same form as a path's.
 fn folder_key(path: &Path) -> String {
-    key(path).trim_end_matches(['\\', '/']).to_owned()
+    key(path)
+}
+
+/// Whether the path with key `path` is `folder` itself or anywhere inside
+/// it (`folder` is a folder key). `C:\Shots2` is not inside `C:\Shots`.
+fn is_within(path: &str, folder: &str) -> bool {
+    path.strip_prefix(folder)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+}
+
+/// Which folders Lakta reads, as folder keys.
+#[derive(Default)]
+pub(super) struct Scope {
+    /// `None`: no limit (the default folders, or `LAKTA_FOLDERS`).
+    watched: Option<Vec<String>>,
+    skipped: Vec<String>,
+}
+
+impl Scope {
+    fn excludes(&self, path_key: &str) -> bool {
+        let outside = self
+            .watched
+            .as_ref()
+            .is_some_and(|watched| !watched.iter().any(|folder| is_within(path_key, folder)));
+        outside
+            || self
+                .skipped
+                .iter()
+                .any(|folder| is_within(path_key, folder))
+    }
 }
 
 impl<R: TextRecognizer> Engine<R> {
@@ -425,6 +462,10 @@ impl<R: TextRecognizer> Engine<R> {
         let Some(mut task) = self.in_flight.borrow_mut().remove(&file_key) else {
             return Ok(Vec::new());
         };
+        if self.is_excluded(&job.path)? {
+            // Skipped or removed while it was being read: nothing is stored.
+            return Ok(Vec::new());
+        }
         let now = self.clock.monotonic_millis();
         let stat = match self.probe.stat(&job.path) {
             Ok(Some(stat)) if stat.size == job.size && stat.modified == job.modified => stat,
@@ -485,6 +526,10 @@ impl<R: TextRecognizer> Engine<R> {
 
     fn queue_change(&self, path: &Path, backlog: bool) -> Result<()> {
         if !is_indexable_image(path) {
+            return Ok(());
+        }
+        if self.is_excluded(path)? {
+            self.queue.borrow_mut().remove(&key(path));
             return Ok(());
         }
         let stat = match self.probe.stat(path) {
@@ -608,6 +653,9 @@ impl<R: TextRecognizer> Engine<R> {
         now: i64,
         outcomes: &mut Vec<Outcome>,
     ) -> Result<Option<Job>> {
+        if self.is_excluded(&task.path)? {
+            return Ok(None);
+        }
         let stat = match self.probe.stat(&task.path) {
             Ok(Some(stat)) => stat,
             Ok(None) => {
@@ -933,5 +981,102 @@ impl<R: TextRecognizer> Engine<R> {
             }
         }
         Ok(())
+    }
+}
+
+/// Version 8 to 9, in place: screenshots the user took out of search. Paths
+/// are stored in their canonical form (see `canonical`), compared as exact text.
+pub(super) const MIGRATE_8_TO_9: &str = "
+    CREATE TABLE removed_path (path TEXT PRIMARY KEY NOT NULL);
+";
+
+impl<R: TextRecognizer> Engine<R> {
+    /// Limits what Lakta reads. `skipped` folders (and everything inside
+    /// them) are ignored from now on. With `watched`, records outside those
+    /// folders go too. Returns how many records were removed.
+    pub fn set_scope(&self, watched: Option<&[PathBuf]>, skipped: &[PathBuf]) -> Result<usize> {
+        let scope = Scope {
+            watched: watched.map(|list| list.iter().map(|folder| folder_key(folder)).collect()),
+            skipped: skipped.iter().map(|folder| folder_key(folder)).collect(),
+        };
+        // Work waiting for a file that is now out of bounds is dropped; a
+        // job already with a worker is dropped when it comes back.
+        self.queue
+            .borrow_mut()
+            .retain(|path_key, _| !scope.excludes(path_key));
+        let mut doomed = Vec::new();
+        {
+            let mut statement = self.db.prepare("SELECT id, path FROM screenshot")?;
+            let rows = statement.query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (id, path) = row?;
+                if scope.excludes(&key(Path::new(&path))) {
+                    doomed.push(id);
+                }
+            }
+        }
+        *self.scope.borrow_mut() = scope;
+        if doomed.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.db.unchecked_transaction()?;
+        for id in &doomed {
+            self.delete_search_rows(*id)?;
+            self.db
+                .execute("DELETE FROM screenshot_tag WHERE screenshot_id = ?1", [id])?;
+            self.db
+                .execute("DELETE FROM screenshot WHERE id = ?1", [id])?;
+        }
+        self.db.execute(
+            "DELETE FROM tag WHERE id NOT IN (SELECT tag_id FROM screenshot_tag)",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(doomed.len())
+    }
+
+    /// Forgets everything read so far: records, text, tags and game
+    /// sessions, and any work waiting. What the user took out of search
+    /// stays out. Files are never touched; call `reconcile` afterwards to
+    /// read them again.
+    pub fn clear_index(&self) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        for table in [
+            "search_index",
+            "search_words",
+            "screenshot_tag",
+            "tag",
+            "screenshot",
+            "game_session",
+        ] {
+            self.db.execute(&format!("DELETE FROM {table}"), [])?;
+        }
+        tx.commit()?;
+        self.queue.borrow_mut().clear();
+        // A worker still reading one of these finds no task to complete.
+        self.in_flight.borrow_mut().clear();
+        self.backlog_total.set(0);
+        self.taken_in_game.take();
+        Ok(())
+    }
+
+    /// Whether `path` is out of bounds: outside the watched folders, inside
+    /// a skipped one, or taken out of search by the user.
+    fn is_excluded(&self, path: &Path) -> Result<bool> {
+        let path_key = key(path);
+        if self.scope.borrow().excludes(&path_key) {
+            return Ok(true);
+        }
+        Ok(self
+            .db
+            .query_row(
+                "SELECT 1 FROM removed_path WHERE path = ?1",
+                [&path_key],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
     }
 }

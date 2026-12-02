@@ -104,6 +104,15 @@ fn is_snip_tool(event: &WindowEvent) -> bool {
         .any(|exe| exe.eq_ignore_ascii_case(&event.exe))
 }
 
+/// Whether screenshots of this exe are never "of an app": Lakta itself, the
+/// shell and the screenshot tools.
+pub(super) fn is_ignored_exe(exe: &str) -> bool {
+    exe.eq_ignore_ascii_case("explorer.exe")
+        || IGNORED_EXES
+            .iter()
+            .any(|ignored| ignored.eq_ignore_ascii_case(exe))
+}
+
 pub(super) fn is_ignored(event: &WindowEvent) -> bool {
     if IGNORED_EXES
         .iter()

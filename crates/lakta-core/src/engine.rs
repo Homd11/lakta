@@ -21,7 +21,7 @@ mod tags;
 
 pub use clue::WindowEvent;
 pub use live::{FileProbe, FileStat, Job, JobResult, Next, Outcome, Status, thousands};
-pub use search::{MarkedText, Screenshot, Searcher};
+pub use search::{IndexCounts, MarkedText, Screenshot, Searcher, SeenApp};
 pub use tags::{GameSession, Review, Tagger};
 
 /// What one OCR language recognized in one image.
@@ -171,6 +171,8 @@ pub struct Engine<R> {
     taken_in_game: std::cell::Cell<Vec<i64>>,
     /// The user's per-app game choices, exe names in lower case.
     game_overrides: RefCell<std::collections::HashMap<String, bool>>,
+    /// Which folders are read at all (see `set_scope`).
+    scope: RefCell<live::Scope>,
 }
 
 /// Most results a search returns.
@@ -180,7 +182,7 @@ const MAX_RESULTS: i64 = 200;
 /// user's tags, which can't be rebuilt: change it only by migrating in place,
 /// and refuse (never drop) an index from a newer version. Versions below 5
 /// predate any user data and are still rebuilt.
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
 /// Version 5 to 6, in place: the app clue columns. Rebuilding would mean
 /// reading every screenshot again, which takes minutes.
@@ -273,7 +275,10 @@ impl<R: TextRecognizer> Engine<R> {
             if version <= 6 {
                 db.execute_batch(game::MIGRATE_6_TO_7)?;
             }
-            db.execute_batch(tags::MIGRATE_7_TO_8)?;
+            if version <= 7 {
+                db.execute_batch(tags::MIGRATE_7_TO_8)?;
+            }
+            db.execute_batch(live::MIGRATE_8_TO_9)?;
             db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         } else if version != SCHEMA_VERSION {
@@ -287,6 +292,7 @@ impl<R: TextRecognizer> Engine<R> {
             )?;
             db.execute_batch(SCHEMA)?;
             db.execute_batch(tags::MIGRATE_7_TO_8)?;
+            db.execute_batch(live::MIGRATE_8_TO_9)?;
             db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -304,6 +310,7 @@ impl<R: TextRecognizer> Engine<R> {
             game_pid: std::cell::Cell::default(),
             taken_in_game: std::cell::Cell::default(),
             game_overrides: RefCell::default(),
+            scope: RefCell::default(),
         })
     }
 
@@ -4129,5 +4136,476 @@ mod tests {
         drop(conn);
         let engine = Engine::open(&db, FakeOcr::new(&["en-US"]), fixed_clock()).unwrap();
         assert_eq!(engine.search("keeper").unwrap()[0].tags, vec!["Keeper"]);
+    }
+
+    // ---- ticket 15: settings (removed from search, folders, clearing) ----
+
+    /// Version 8: tags, before the removed-from-search list.
+    fn schema_v8() -> String {
+        SCHEMA_V7.replace(
+            "PRAGMA user_version = 7;",
+            "CREATE TABLE tag (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE,
+                 display TEXT NOT NULL);
+             CREATE TABLE screenshot_tag (screenshot_id INTEGER NOT NULL,
+                 tag_id INTEGER NOT NULL, PRIMARY KEY (screenshot_id, tag_id));
+             INSERT INTO tag (id, name, display) VALUES (1, 'keeper', 'Keeper');
+             INSERT INTO screenshot_tag VALUES (1, 1);
+             PRAGMA user_version = 8;",
+        )
+    }
+
+    #[test]
+    fn a_version_8_index_is_migrated_in_place_and_keeps_rows_and_tags() {
+        let dir = TempDir::new("lakta-engine-v8");
+        let db = dir.join("lakta.db");
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch(&schema_v8())
+            .unwrap();
+
+        let engine = Engine::open(&db, FakeOcr::new(&["en-US"]), fixed_clock()).unwrap();
+
+        let hits = engine.search("electricity").unwrap();
+        assert_eq!(paths(&hits), vec![r"C:\Shots\old.png"]);
+        assert_eq!(hits[0].tags, vec!["Keeper"]);
+        // The new list works on the migrated index.
+        let removed = Tagger::open(&db)
+            .unwrap()
+            .remove_from_search(hits[0].id)
+            .unwrap();
+        assert_eq!(removed, Some(PathBuf::from(r"C:\Shots\old.png")));
+        assert!(engine.search("electricity").unwrap().is_empty());
+        let version: i64 = engine
+            .db
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 9);
+    }
+
+    const UMLAUT_DIR: &str = r"C:\Shots\Ünï";
+    const UMLAUT_SHOT: &str = r"C:\Shots\Ünï\one.png";
+    const OTHER_SHOT: &str = r"D:\Other\two.png";
+
+    /// Indexed files on a database file, so a tagger can work beside it.
+    fn live_with_files(dir: &TempDir, files: &[(&str, &str)]) -> Live {
+        let mut ocr = FakeOcr::new(&["en-US"]);
+        for (path, text) in files {
+            ocr = ocr.reads(path, "en-US", 0, text);
+        }
+        let live = Live::at(&dir.join("lakta.db"), ocr);
+        for (path, _) in files {
+            live.disk.put(path, 4000, T0);
+            live.engine.file_changed(Path::new(path)).unwrap();
+        }
+        live.run_for(5000);
+        live
+    }
+
+    fn folders(list: &[&str]) -> Vec<PathBuf> {
+        list.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn removing_from_search_forgets_the_row_its_tags_and_its_text() {
+        let dir = TempDir::new("lakta-remove-one");
+        let live = live_with_files(&dir, &[(SHOT_A, "alpha words"), (SHOT_B, "beta words")]);
+        let (a, b) = (id_of(&live.engine, SHOT_A), id_of(&live.engine, SHOT_B));
+        let tagger = Tagger::open(&dir.join("lakta.db")).unwrap();
+        tagger.add(&[a, b], "Both").unwrap();
+        tagger.add(&[a], "Only").unwrap();
+
+        let removed = tagger.remove_from_search(a).unwrap();
+
+        assert_eq!(removed, Some(PathBuf::from(SHOT_A)));
+        assert_eq!(paths(&live.engine.search("words").unwrap()), vec![SHOT_B]);
+        assert!(live.engine.search("only").unwrap().is_empty());
+        let count =
+            |sql: &str| -> i64 { live.engine.db.query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(count("SELECT COUNT(*) FROM screenshot_tag"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM tag"), 1);
+        // An id that is gone is not an error, and not a path.
+        assert_eq!(tagger.remove_from_search(a).unwrap(), None);
+    }
+
+    #[test]
+    fn a_reconcile_does_not_bring_a_removed_screenshot_back() {
+        let dir = TempDir::new("lakta-remove-reconcile");
+        let live = live_with_files(&dir, &[(SHOT_A, "alpha words"), (SHOT_B, "beta words")]);
+        let a = id_of(&live.engine, SHOT_A);
+        Tagger::open(&dir.join("lakta.db"))
+            .unwrap()
+            .remove_from_search(a)
+            .unwrap();
+        let reads = live.ocr_calls();
+
+        live.engine.reconcile(&folders(&[SHOTS])).unwrap();
+        live.run_for(10_000);
+
+        assert_eq!(paths(&live.engine.search("words").unwrap()), vec![SHOT_B]);
+        assert_eq!(live.ocr_calls(), reads, "the file was read again");
+    }
+
+    #[test]
+    fn events_for_a_removed_screenshot_are_ignored_whatever_the_letter_case() {
+        let dir = TempDir::new("lakta-remove-events");
+        let live = live_with_files(&dir, &[(SHOT_A, "alpha words")]);
+        let a = id_of(&live.engine, SHOT_A);
+        Tagger::open(&dir.join("lakta.db"))
+            .unwrap()
+            .remove_from_search(a)
+            .unwrap();
+
+        // The file is saved again, and Windows reports it in other letter case.
+        live.disk.put(SHOT_A, 5000, T0 + 10);
+        live.engine
+            .file_changed(Path::new(r"C:\SHOTS\A.PNG"))
+            .unwrap();
+        live.engine.file_changed(Path::new(SHOT_A)).unwrap();
+        live.run_for(10_000);
+
+        assert!(live.engine.search("alpha").unwrap().is_empty());
+        assert_eq!(live.engine.status().live_pending, 0);
+    }
+
+    #[test]
+    fn a_screenshot_being_read_when_it_is_removed_is_not_stored() {
+        let dir = TempDir::new("lakta-remove-inflight");
+        let live = live_with_files(&dir, &[]);
+        live.disk.put(SHOT_A, 4000, T0);
+        live.engine.file_changed(Path::new(SHOT_A)).unwrap();
+        // Looked at twice, then handed to a worker.
+        let mut job = None;
+        for _ in 0..4 {
+            live.advance(300);
+            job = live.engine.next_job().unwrap().job;
+            if job.is_some() {
+                break;
+            }
+        }
+        let job = job.expect("a job for the screenshot");
+        // Not in the index yet, so remove it by recording it directly.
+        live.engine
+            .db
+            .execute(
+                "INSERT INTO removed_path (path) VALUES (?1)",
+                [SHOT_A.to_lowercase()],
+            )
+            .unwrap();
+
+        let outcomes = live
+            .engine
+            .complete_job(job.run(&live.engine.recognizer))
+            .unwrap();
+
+        assert!(outcomes.is_empty());
+        assert!(live.engine.search("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn skipping_a_folder_removes_what_is_inside_it_at_any_depth() {
+        let dir = TempDir::new("lakta-scope-skip");
+        let live = live_with_files(
+            &dir,
+            &[
+                (SHOT_A, "alpha words"),
+                (UMLAUT_SHOT, "beta words"),
+                (r"C:\Shots\Ünï\deeper\three.png", "gamma words"),
+                (r"C:\Shots\Ünï2\four.png", "delta words"),
+            ],
+        );
+
+        // Letter case differs from the stored paths, including non-ASCII.
+        let removed = live
+            .engine
+            .set_scope(None, &folders(&[r"c:\shots\ÜNÏ\"]))
+            .unwrap();
+
+        assert_eq!(removed, 2);
+        let mut left = paths(&live.engine.search("words").unwrap());
+        left.sort();
+        assert_eq!(left, vec![r"C:\Shots\a.png", r"C:\Shots\Ünï2\four.png"]);
+    }
+
+    #[test]
+    fn a_skipped_folders_files_are_ignored_by_events_and_by_reconcile() {
+        let dir = TempDir::new("lakta-scope-ignore");
+        let live = live_with_files(&dir, &[(SHOT_A, "alpha words")]);
+        live.engine
+            .set_scope(None, &folders(&[UMLAUT_DIR]))
+            .unwrap();
+        live.disk.put(UMLAUT_SHOT, 4000, T0);
+
+        live.engine.file_changed(Path::new(UMLAUT_SHOT)).unwrap();
+        live.engine
+            .reconcile(&folders(&[UMLAUT_DIR, SHOTS]))
+            .unwrap();
+        live.run_for(10_000);
+
+        assert_eq!(paths(&live.engine.search("").unwrap()), vec![SHOT_A]);
+        assert_eq!(live.engine.status().live_pending, 0);
+    }
+
+    #[test]
+    fn reading_again_is_allowed_once_a_folder_is_no_longer_skipped() {
+        let dir = TempDir::new("lakta-scope-unskip");
+        let live = live_with_files(&dir, &[]);
+        live.disk.put(UMLAUT_SHOT, 4000, T0);
+        live.engine
+            .set_scope(None, &folders(&[UMLAUT_DIR]))
+            .unwrap();
+        live.engine.reconcile(&folders(&[UMLAUT_DIR])).unwrap();
+        live.run_for(5000);
+        assert!(live.engine.search("").unwrap().is_empty());
+
+        live.engine.set_scope(None, &[]).unwrap();
+        live.engine.reconcile(&folders(&[UMLAUT_DIR])).unwrap();
+        live.run_for(5000);
+
+        assert_eq!(paths(&live.engine.search("").unwrap()), vec![UMLAUT_SHOT]);
+    }
+
+    #[test]
+    fn records_outside_the_watched_folders_are_removed() {
+        let dir = TempDir::new("lakta-scope-watched");
+        let live = live_with_files(
+            &dir,
+            &[
+                (SHOT_A, "alpha words"),
+                (OTHER_SHOT, "beta words"),
+                (r"C:\Shots2\five.png", "gamma words"),
+            ],
+        );
+
+        let removed = live
+            .engine
+            .set_scope(Some(&folders(&[r"c:\SHOTS"])), &[])
+            .unwrap();
+
+        // `C:\Shots2` only starts with the same letters: it is not inside.
+        assert_eq!(removed, 2);
+        assert_eq!(paths(&live.engine.search("words").unwrap()), vec![SHOT_A]);
+    }
+
+    #[test]
+    fn nothing_watched_removes_everything() {
+        let dir = TempDir::new("lakta-scope-none");
+        let live = live_with_files(&dir, &[(SHOT_A, "alpha words")]);
+
+        live.engine.set_scope(Some(&[]), &[]).unwrap();
+
+        assert!(live.engine.search("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_file_waiting_to_be_read_in_a_newly_skipped_folder_is_dropped() {
+        let dir = TempDir::new("lakta-scope-queued");
+        let live = live_with_files(&dir, &[]);
+        live.disk.put(UMLAUT_SHOT, 4000, T0);
+        live.engine.file_changed(Path::new(UMLAUT_SHOT)).unwrap();
+
+        live.engine
+            .set_scope(None, &folders(&[UMLAUT_DIR]))
+            .unwrap();
+        live.run_for(10_000);
+
+        assert!(live.engine.search("").unwrap().is_empty());
+        assert_eq!(live.engine.status().live_pending, 0);
+    }
+
+    #[test]
+    fn clearing_the_index_forgets_text_tags_and_sessions_but_keeps_the_removed_list() {
+        let dir = TempDir::new("lakta-clear");
+        let live = live_with_files(&dir, &[(SHOT_A, "alpha words"), (SHOT_B, "beta words")]);
+        let (a, b) = (id_of(&live.engine, SHOT_A), id_of(&live.engine, SHOT_B));
+        let tagger = Tagger::open(&dir.join("lakta.db")).unwrap();
+        tagger.add(&[b], "Keeper").unwrap();
+        tagger.remove_from_search(a).unwrap();
+        live.engine
+            .db
+            .execute(
+                "INSERT INTO game_session (exe, app, pid, started_at) VALUES ('a.exe', 'A', 1, 1)",
+                [],
+            )
+            .unwrap();
+
+        live.engine.clear_index().unwrap();
+
+        assert!(live.engine.search("").unwrap().is_empty());
+        assert!(live.engine.search("keeper").unwrap().is_empty());
+        let count =
+            |sql: &str| -> i64 { live.engine.db.query_row(sql, [], |row| row.get(0)).unwrap() };
+        for table in [
+            "screenshot",
+            "tag",
+            "screenshot_tag",
+            "game_session",
+            "search_index",
+            "search_words",
+        ] {
+            assert_eq!(
+                count(&format!("SELECT COUNT(*) FROM {table}")),
+                0,
+                "{table}"
+            );
+        }
+        assert_eq!(count("SELECT COUNT(*) FROM removed_path"), 1);
+    }
+
+    #[test]
+    fn after_clearing_a_reconcile_reads_everything_again_except_what_was_removed() {
+        let dir = TempDir::new("lakta-clear-reread");
+        let live = live_with_files(&dir, &[(SHOT_A, "alpha words"), (SHOT_B, "beta words")]);
+        let a = id_of(&live.engine, SHOT_A);
+        Tagger::open(&dir.join("lakta.db"))
+            .unwrap()
+            .remove_from_search(a)
+            .unwrap();
+
+        live.engine.clear_index().unwrap();
+        live.engine.reconcile(&folders(&[SHOTS])).unwrap();
+        live.run_for(10_000);
+
+        assert_eq!(paths(&live.engine.search("words").unwrap()), vec![SHOT_B]);
+        // The files on disk were never touched.
+        assert!(live.disk.stat(Path::new(SHOT_A)).unwrap().is_some());
+    }
+
+    /// Records a row of `status`, as if read, with an app clue.
+    fn put_row(engine: &Engine<FakeOcr>, path: &str, status: &str, exe: &str, app: &str, at: i64) {
+        engine
+            .db
+            .execute(
+                "INSERT INTO screenshot (path, text, words, width, height, captured_at, status,
+                                         app_exe, app)
+                 VALUES (?1, '', '[]', 1, 1, ?2, ?3, NULLIF(?4, ''), NULLIF(?5, ''))",
+                params![path, at, status, exe, app],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn the_counts_say_how_many_can_be_searched_indexed_and_pending() {
+        let dir = TempDir::new("lakta-counts");
+        let engine = Engine::open(&dir.join("lakta.db"), FakeOcr::new(&[]), fixed_clock()).unwrap();
+        for (name, status) in [
+            ("a", "indexed"),
+            ("b", "indexed"),
+            ("c", "pending"),
+            ("d", "failed"),
+            ("e", "skipped_cloud"),
+        ] {
+            put_row(&engine, &format!(r"C:\Shots\{name}.png"), status, "", "", 1);
+        }
+
+        let counts = Searcher::open(&dir.join("lakta.db"), fixed_clock())
+            .unwrap()
+            .counts()
+            .unwrap();
+
+        assert_eq!(
+            (counts.searchable, counts.indexed, counts.pending),
+            (3, 2, 1)
+        );
+    }
+
+    #[test]
+    fn the_apps_seen_are_distinct_newest_first_with_their_latest_name() {
+        let dir = TempDir::new("lakta-apps");
+        let engine = Engine::open(&dir.join("lakta.db"), FakeOcr::new(&[]), fixed_clock()).unwrap();
+        put_row(&engine, r"C:\S\1.png", "indexed", "Arena.exe", "Arena", 100);
+        put_row(
+            &engine,
+            r"C:\S\2.png",
+            "indexed",
+            "arena.EXE",
+            "Arena Reloaded",
+            300,
+        );
+        put_row(
+            &engine,
+            r"C:\S\3.png",
+            "indexed",
+            "chrome.exe",
+            "Google Chrome",
+            200,
+        );
+        put_row(&engine, r"C:\S\4.png", "indexed", "", "", 900);
+        engine
+            .db
+            .execute(
+                "INSERT INTO game_session (exe, app, pid, started_at)
+                 VALUES ('Chess.exe', 'Chess Tactics', 1, 250)",
+                [],
+            )
+            .unwrap();
+
+        let apps = Searcher::open(&dir.join("lakta.db"), fixed_clock())
+            .unwrap()
+            .apps_seen(40)
+            .unwrap();
+
+        let seen: Vec<(&str, &str)> = apps
+            .iter()
+            .map(|seen| (seen.exe.as_str(), seen.app.as_str()))
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                ("arena.EXE", "Arena Reloaded"),
+                ("Chess.exe", "Chess Tactics"),
+                ("chrome.exe", "Google Chrome")
+            ]
+        );
+    }
+
+    #[test]
+    fn the_apps_seen_leave_out_lakta_the_shell_and_overlays_and_stop_at_the_limit() {
+        let dir = TempDir::new("lakta-apps-ignored");
+        let engine = Engine::open(&dir.join("lakta.db"), FakeOcr::new(&[]), fixed_clock()).unwrap();
+        for (i, exe) in [
+            "lakta-app.exe",
+            "Explorer.exe",
+            "GameBar.exe",
+            "SnippingTool.exe",
+            "one.exe",
+            "two.exe",
+            "three.exe",
+        ]
+        .iter()
+        .enumerate()
+        {
+            put_row(
+                &engine,
+                &format!(r"C:\S\{i}.png"),
+                "indexed",
+                exe,
+                "App",
+                i as i64,
+            );
+        }
+        let searcher = Searcher::open(&dir.join("lakta.db"), fixed_clock()).unwrap();
+
+        let all: Vec<String> = searcher
+            .apps_seen(40)
+            .unwrap()
+            .into_iter()
+            .map(|seen| seen.exe)
+            .collect();
+        assert_eq!(all, vec!["three.exe", "two.exe", "one.exe"]);
+        assert_eq!(searcher.apps_seen(2).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn clearing_drops_work_that_was_waiting() {
+        let dir = TempDir::new("lakta-clear-queue");
+        let live = live_with_files(&dir, &[]);
+        live.disk.put(SHOT_A, 4000, T0);
+        live.engine.file_changed(Path::new(SHOT_A)).unwrap();
+
+        live.engine.clear_index().unwrap();
+        live.run_for(5000);
+
+        assert!(live.engine.search("").unwrap().is_empty());
+        assert_eq!(live.engine.status().live_pending, 0);
     }
 }

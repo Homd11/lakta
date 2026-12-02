@@ -335,3 +335,82 @@ fn word_matches(word: &str, query: &Query) -> bool {
         .iter()
         .any(|term| !occurrences(&chars, term, Boundary::WholeWord).is_empty())
 }
+
+/// How many screenshots the index holds, by state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndexCounts {
+    /// Rows a search can find: indexed plus pending.
+    pub searchable: usize,
+    pub indexed: usize,
+    /// Recorded while a game was in front; their text comes later.
+    pub pending: usize,
+}
+
+/// An app seen in game sessions or in screenshots' app clue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeenApp {
+    pub exe: String,
+    /// Its latest friendly name.
+    pub app: String,
+}
+
+impl Searcher {
+    /// How many screenshots there are, by state.
+    pub fn counts(&self) -> Result<IndexCounts> {
+        let count = |status: &str| -> Result<usize> {
+            Ok(self.db.query_row(
+                "SELECT COUNT(*) FROM screenshot WHERE status = ?1",
+                [status],
+                |row| row.get::<_, i64>(0),
+            )? as usize)
+        };
+        let (indexed, pending) = (count("indexed")?, count("pending")?);
+        Ok(IndexCounts {
+            searchable: indexed + pending,
+            indexed,
+            pending,
+        })
+    }
+
+    /// The apps seen in game sessions or in screenshots' app clue, most
+    /// recently seen first, at most `limit`. One entry per exe (letter case
+    /// ignored), with its latest friendly name. Lakta, the shell and the
+    /// screenshot tools are left out.
+    pub fn apps_seen(&self, limit: usize) -> Result<Vec<SeenApp>> {
+        let mut rows: Vec<(i64, SeenApp)> = Vec::new();
+        for sql in [
+            "SELECT app_exe, app, MAX(captured_at) FROM screenshot
+             WHERE app_exe IS NOT NULL AND app_exe != '' AND app IS NOT NULL
+             GROUP BY lower(app_exe)",
+            "SELECT exe, app, MAX(started_at) FROM game_session WHERE exe != ''
+             GROUP BY lower(exe)",
+        ] {
+            let mut statement = self.db.prepare(sql)?;
+            let found = statement.query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(2)?,
+                    SeenApp {
+                        exe: row.get(0)?,
+                        app: row.get(1)?,
+                    },
+                ))
+            })?;
+            for row in found {
+                rows.push(row?);
+            }
+        }
+        // Newest first, so the first of each exe is the one to keep.
+        rows.sort_by_key(|row| std::cmp::Reverse(row.0));
+        let mut seen: Vec<SeenApp> = Vec::new();
+        for (_, app) in rows {
+            let known = seen
+                .iter()
+                .any(|other| other.exe.to_lowercase() == app.exe.to_lowercase());
+            if !known && !super::clue::is_ignored_exe(&app.exe) {
+                seen.push(app);
+            }
+        }
+        seen.truncate(limit);
+        Ok(seen)
+    }
+}

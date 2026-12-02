@@ -137,6 +137,26 @@ pub fn pump<R: TextRecognizer>(
     Ok(outcomes)
 }
 
+/// Waits until every job the engine handed to `pool` is back and stored,
+/// handing out no new ones. Call it before dropping a pool for good (to swap
+/// in one with other languages): its jobs would otherwise be lost, and the
+/// engine would wait for them forever. Gives up when no result comes within
+/// `patience`, which only happens if the workers died.
+pub fn drain<R: TextRecognizer>(
+    engine: &Engine<R>,
+    pool: &WorkerPool,
+    patience: Duration,
+) -> Result<Vec<Outcome>, EngineError> {
+    let mut outcomes = Vec::new();
+    while engine.status().in_flight > 0 {
+        let Some(finished) = pool.recv_timeout(patience) else {
+            break;
+        };
+        outcomes.extend(engine.complete_job(finished)?);
+    }
+    Ok(outcomes)
+}
+
 impl Drop for WorkerPool {
     fn drop(&mut self) {
         // Closing the job channel ends each worker's loop after its current image.
@@ -223,6 +243,96 @@ mod tests {
 
         assert_eq!(built.load(Ordering::SeqCst), 3, "not rebuilt per image");
         assert_eq!(pool.workers(), 3);
+    }
+
+    /// A slow reader, so jobs are still out when the test drains.
+    struct SlowOcr(Vec<String>);
+
+    impl TextRecognizer for SlowOcr {
+        fn languages(&self) -> &[String] {
+            &self.0
+        }
+
+        fn recognize(
+            &self,
+            _path: &std::path::Path,
+            _language: &str,
+        ) -> Result<Recognized, String> {
+            std::thread::sleep(Duration::from_millis(80));
+            Ok(Recognized {
+                width: 10,
+                height: 10,
+                words: Vec::new(),
+            })
+        }
+    }
+
+    /// Every path is a 100-byte file that never changes.
+    struct SteadyDisk;
+
+    impl crate::engine::FileProbe for SteadyDisk {
+        fn stat(&self, _path: &std::path::Path) -> Result<Option<crate::engine::FileStat>, String> {
+            Ok(Some(crate::engine::FileStat {
+                size: 100,
+                modified: 5_000,
+                created: 5_000,
+                attributes: 0,
+            }))
+        }
+
+        fn list(&self, _folder: &std::path::Path) -> Result<Vec<PathBuf>, String> {
+            Ok(Vec::new())
+        }
+
+        fn content_hash(&self, path: &std::path::Path) -> Result<String, String> {
+            Ok(path.display().to_string())
+        }
+    }
+
+    /// Time that moves 300 ms each time it is asked.
+    struct RacingClock(std::sync::atomic::AtomicI64);
+
+    impl crate::engine::Clock for RacingClock {
+        fn now(&self) -> i64 {
+            self.now_millis() / 1000
+        }
+
+        fn utc_offset(&self) -> i32 {
+            0
+        }
+
+        fn now_millis(&self) -> i64 {
+            self.0.fetch_add(300, Ordering::SeqCst)
+        }
+    }
+
+    #[test]
+    fn draining_stores_every_job_out_with_the_workers_and_hands_out_no_more() {
+        let languages = vec!["en-US".to_owned()];
+        let engine = Engine::open_in_memory(
+            SlowOcr(languages.clone()),
+            RacingClock(std::sync::atomic::AtomicI64::new(1_000_000)),
+        )
+        .unwrap()
+        .with_probe(SteadyDisk);
+        for name in ["a", "b", "c", "d"] {
+            engine
+                .file_changed(&PathBuf::from(format!(r"C:\Shots\{name}.png")))
+                .unwrap();
+        }
+        let pool = WorkerPool::start(2, move || Ok(SlowOcr(languages.clone()))).unwrap();
+        let mut stored = 0;
+        while engine.status().in_flight < 2 {
+            stored += pump(&engine, &pool, Duration::from_millis(5))
+                .unwrap()
+                .len();
+        }
+
+        let outcomes = drain(&engine, &pool, Duration::from_secs(10)).unwrap();
+
+        assert_eq!(engine.status().in_flight, 0);
+        assert_eq!(stored + outcomes.len(), 2, "the two jobs that were out");
+        assert!(engine.status().live_pending >= 2, "the rest still waits");
     }
 
     #[test]

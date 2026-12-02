@@ -374,3 +374,34 @@ impl Tagger {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 }
+
+impl Tagger {
+    /// Takes screenshot `id` out of search for good: its record, text and
+    /// tags go, and its path is remembered so it isn't read again. The file
+    /// is untouched. Returns the path, or `None` if `id` isn't there.
+    pub fn remove_from_search(&self, id: i64) -> Result<Option<std::path::PathBuf>> {
+        let path: Option<String> = self
+            .db
+            .query_row("SELECT path FROM screenshot WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let Some(path) = path else {
+            return Ok(None);
+        };
+        let tx = self.db.unchecked_transaction()?;
+        self.db.execute(
+            "INSERT OR IGNORE INTO removed_path (path) VALUES (?1)",
+            [super::live::key(Path::new(&path))],
+        )?;
+        for table in ["search_index", "search_words"] {
+            self.db
+                .execute(&format!("DELETE FROM {table} WHERE rowid = ?1"), [id])?;
+        }
+        forget(&self.db, id)?;
+        self.db
+            .execute("DELETE FROM screenshot WHERE id = ?1", [id])?;
+        tx.commit()?;
+        Ok(Some(path.into()))
+    }
+}
