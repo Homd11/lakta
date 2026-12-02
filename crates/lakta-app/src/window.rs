@@ -15,6 +15,14 @@ const LABEL: &str = "main";
 const WIDTH: f64 = 960.0;
 const HEIGHT: f64 = 600.0;
 
+/// WebView2 switches for every window. They turn off what the browser engine
+/// would do on the network by itself: SmartScreen (in Tauri's default list,
+/// kept), secure-DNS probes (seen live going to dns.google), background
+/// downloads and component updates, network-error reports and pings. Every
+/// window on one WebView2 profile must pass the same switches, or WebView2
+/// refuses to create the later ones.
+pub const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,DnsOverHttpsUpgrade --disable-background-networking --disable-component-update --disable-domain-reliability --no-pings";
+
 /// Focus changes this soon after showing are the window taking the
 /// foreground, not the user clicking elsewhere.
 pub(crate) const FOCUS_SETTLE: Duration = Duration::from_millis(250);
@@ -97,6 +105,7 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .try_state::<AppState>()
         .map(|state| state.data_dir.join("WebView2"));
     let mut builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
+        .additional_browser_args(BROWSER_ARGS)
         .transparent(backdrop_wanted(app))
         .title("Lakta")
         .inner_size(WIDTH, HEIGHT)

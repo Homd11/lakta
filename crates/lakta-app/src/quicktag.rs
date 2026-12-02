@@ -120,6 +120,7 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .map(|state| state.data_dir.join("WebView2"));
     let mut builder =
         WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("quicktag.html".into()))
+            .additional_browser_args(window::BROWSER_ARGS)
             .transparent(window::backdrop_wanted(app))
             .title("Lakta")
             .inner_size(WIDTH, HEIGHT)

@@ -95,3 +95,35 @@ fn every_window_keeps_its_webview2_profile_in_the_data_folder() {
     }
     assert_eq!(builders, 4);
 }
+
+#[test]
+fn every_window_turns_off_webview2s_own_network_use() {
+    // Seen live: without these, WebView2 probed secure DNS at dns.google,
+    // fetched Edge's config and sent network-error reports. Every window on
+    // one profile must pass the same switches, or WebView2 refuses to start.
+    for entry in std::fs::read_dir(app_dir().join("src")).expect("src") {
+        let path = entry.expect("entry").path();
+        let text = read(&path);
+        assert_eq!(
+            text.matches(".additional_browser_args(window::BROWSER_ARGS)")
+                .count()
+                + text
+                    .matches(".additional_browser_args(BROWSER_ARGS)")
+                    .count(),
+            text.matches("WebviewWindowBuilder::new(").count(),
+            "{}",
+            path.display()
+        );
+    }
+    let window = read(&app_dir().join("src").join("window.rs"));
+    for switch in [
+        "msSmartScreenProtection",
+        "DnsOverHttpsUpgrade",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-domain-reliability",
+        "--no-pings",
+    ] {
+        assert!(window.contains(switch), "BROWSER_ARGS lacks {switch}");
+    }
+}

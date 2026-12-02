@@ -103,6 +103,7 @@ fn create(app: &AppHandle, url: &str) -> tauri::Result<WebviewWindow> {
         |state| state.strings.get("tray.name").to_owned(),
     );
     let mut builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(url.into()))
+        .additional_browser_args(window::BROWSER_ARGS)
         .title(title)
         .inner_size(WIDTH, HEIGHT)
         .min_inner_size(640.0, 480.0)

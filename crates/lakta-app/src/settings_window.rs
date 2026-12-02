@@ -47,6 +47,7 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     );
     let mut builder =
         WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("settings.html".into()))
+            .additional_browser_args(window::BROWSER_ARGS)
             .title(title)
             .inner_size(WIDTH, HEIGHT)
             .min_inner_size(600.0, 440.0)
