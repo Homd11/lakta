@@ -1,6 +1,7 @@
 //! The installer settings and what ships with them. The installer itself is
 //! built by hand (`cargo tauri build`), so these checks keep its inputs honest.
 
+#![allow(clippy::expect_used)]
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -43,7 +44,9 @@ fn uninstall_hooks_remove_autostart_and_the_data_folder_on_request() {
     let text = read(&app_dir().join(hooks));
     // The Run value Lakta writes must be the one the uninstaller removes.
     assert_eq!(lakta_windows::autostart::VALUE_NAME, "Lakta");
-    assert!(text.contains(r#"DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Lakta""#));
+    assert!(text.contains(
+        r#"DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Lakta""#
+    ));
     // Tauri's checkbox decides; the folder is named after the product.
     assert!(text.contains("$DeleteAppDataCheckboxState"));
     assert!(text.contains(r#"RmDir /r "$LOCALAPPDATA\Lakta""#));
