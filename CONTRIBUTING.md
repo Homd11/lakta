@@ -105,15 +105,13 @@ Today these three places take contributions:
   `crates/lakta-core/src/script.rs`, which maps an OCR language tag to the
   script it reads.
 
-## Coming later
-
-These are planned and not in the code yet, so there is nothing to add today:
-
-- **UI translations**, once the app has a window: ticket 08,
-  `.scratch/lakta-v1/issues/08-tray-app-and-search-window.md`.
+- **UI translations:** copy `crates/lakta-app/ui/i18n/en.json` to a file named
+  after the language (`fr.json`) and translate the values. Then add the
+  language to `SUPPORTED` in `crates/lakta-app/ui/i18n.js`, and to the tray
+  menu's strings in `crates/lakta-app/src/strings.rs`.
 - **Private-browsing markers**, the localized window titles such as "Incognito"
-  or "InPrivate" that Lakta must ignore: ticket 10,
-  `.scratch/lakta-v1/issues/10-app-clue.md`.
+  or "InPrivate" that Lakta must not record: the `PRIVATE_MARKERS` table in
+  `crates/lakta-core/src/engine/clue.rs`.
 
 ## License
 

@@ -22,3 +22,6 @@ node_modules/
 # The app's icons are generated from icons/*.svg and needed by the build.
 !crates/lakta-app/icons/*.png
 crates/lakta-app/gen/
+
+# Development notes and tickets: kept locally, not published.
+.scratch/
