@@ -4,20 +4,97 @@
 
 Lakta finds your screenshots by the text inside them. It reads each screenshot
 with the OCR built into Windows, keeps the text in a small local database, and
-searches it in English and Arabic.
+searches it in English and Arabic. It lives in the tray and opens with a
+hotkey.
 
-> **Early version.** Only the command-line tool (`lakta`) works so far,
-> including live folder watching (`lakta run`). The tray app and search window
-> are still being built.
+![The search window, showing screenshots that contain the word "invoice"](docs/images/search.png)
+
+![The search window in Arabic, dark theme](docs/images/search-ar.png)
+
+![Reviewing the screenshots taken during a game, to tag them](docs/images/review.png)
+
+![The Settings window](docs/images/settings.png)
+
+## Install
+
+Download `Lakta_0.1.0_x64-setup.exe` from the
+[GitHub Releases](../../releases) page and run it. It installs for your user
+only and needs no administrator rights. English and Arabic installers are the
+same file; it picks the language of your Windows.
+
+**SmartScreen.** The installer isn't code-signed, because signing costs money
+and Lakta is a free project; free signing for open-source projects is a later
+step. So Windows shows "Windows protected your PC". Choose **More info**, then
+**Run anyway**. Before you do, check that the file is the one that was
+published, as below.
+
+**Check the checksum.** Each release has a `.sha256` file next to the
+installer. In PowerShell:
+
+```
+Get-FileHash .\Lakta_0.1.0_x64-setup.exe -Algorithm SHA256
+```
+
+or in Command Prompt:
+
+```
+certutil -hashfile Lakta_0.1.0_x64-setup.exe SHA256
+```
+
+The hash must equal the one in the `.sha256` file (case doesn't matter). If it
+doesn't, don't run the file.
+
+## Use
+
+- Press **Win+Shift+F** to open the search window from anywhere. You can change
+  the hotkey in Settings.
+- Type a word or a date. `invoice`, `yesterday` and `invoice march` all work.
+  Dates narrow the results.
+- Keys in the results:
+  - Arrow keys: move between screenshots.
+  - Enter: copy the image, ready to paste into a chat.
+  - Ctrl+Enter: open it.
+  - Alt+Enter: show it in its folder.
+  - Ctrl+Shift+C: copy its text.
+  - Ctrl+T: add a tag to it.
+  - Esc: close the window.
+- **Tags.** Add your own words to a screenshot, such as a level or a boss, and
+  search for them like any other text.
+- **After a game.** Screenshots taken while a game is on screen are read once
+  you stop playing. Afterwards, choose Tag recent game screenshots in the tray
+  menu to review them: pick the screenshots and tag them together.
+- **In the game.** After a screenshot in a game, a small hint appears for three
+  seconds. Press the hotkey while it shows to tag that screenshot at once,
+  without leaving the game. You can turn the hint off in Settings.
+- **The tray icon** has Search, Pause or Resume indexing, Shortcut, Settings,
+  Tag recent game screenshots and Quit.
+
+Lakta watches your Screenshots folder (and Game Bar's captures folder if you
+have one). Add or remove folders in Settings.
+
+## Windows 10
+
+Win+Shift+S copies the snip to the clipboard without saving a file, so Lakta
+can't see it. Use something that saves a file instead: Win+Print Screen, Game
+Bar (Win+Alt+Print Screen), or the save button in Snip & Sketch.
 
 ## Privacy
 
-- Everything stays on your PC. Lakta's data lives in `%LOCALAPPDATA%\Lakta`.
-- Lakta never uses the network, and it has no telemetry.
-- Lakta never downloads cloud-only files (OneDrive and similar). It skips
-  them instead of pulling them down.
-- Lakta only reads folders you choose.
+- Lakta doesn't use the network. It has no telemetry and no update checks.
+- Everything stays on your PC, in `%LOCALAPPDATA%\Lakta`: the index, your tags,
+  settings and thumbnails.
 - The OCR is Windows' own, running on your PC.
+- Lakta only reads folders you choose.
+- It never downloads cloud-only files (OneDrive and similar); it skips them.
+- It never opens game processes, so anti-cheat has nothing to object to.
+
+## Uninstall
+
+Open Windows Settings, then Apps, then Installed apps, and uninstall Lakta. This
+always turns off "Start with Windows". The uninstaller has a checkbox, "Also
+delete Lakta's data: the index, tags and settings". Leave it unticked to keep
+them for a later install; tick it to delete `%LOCALAPPDATA%\Lakta`, tags
+included. Your screenshots are never touched.
 
 ## Requirements
 
@@ -35,7 +112,10 @@ You need [Rust](https://rustup.rs) (stable, 1.85 or newer).
 cargo build --release
 ```
 
-The program is `target\release\lakta.exe`.
+This builds the command-line tool, `target\release\lakta.exe`, and the tray
+app, `target\release\lakta-app.exe`. To make the installer, install the Tauri
+CLI (`cargo install tauri-cli --version 2.13.0 --locked`) and run
+`cargo tauri build` in `crates/lakta-app`. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Use the command line
 
@@ -49,51 +129,22 @@ lakta bench [folder] [--sample N] [--workers 1,2,4]
 
 - `lakta doctor` prints what Lakta sees on your PC: Windows version, installed
   OCR languages, your Screenshots folder and whether the default hotkey is
-  free. Paths in its output include your Windows user name, so remove it before
-  posting the output publicly.
+  free. Its paths include your Windows user name, so remove it before posting
+  the output publicly.
 - `lakta index <folder>` reads every image in the folder, newest first, and
-  stores the text it finds. With no folder it uses your Screenshots folder.
-- `lakta run` watches your Screenshots folder (and Game Bar's captures folder
-  if you have one), or only the folders you pass with `--folder` (repeatable),
-  and indexes each new screenshot within a few seconds. It also catches up on
-  changes made while it wasn't running. It runs until you press Ctrl+C. It
-  prints the full path of each folder it watches, which includes your Windows
-  user name, so remove it before posting the output publicly; for each file it
-  prints only the file name.
+  stores the text it finds.
+- `lakta run` watches your folders and indexes each new screenshot within a few
+  seconds, until you press Ctrl+C.
 - `lakta search <words>` finds the indexed screenshots that contain every word.
-  Dates in the query, such as `yesterday`, narrow the results.
-- `lakta bench` measures OCR speed on a sample of your screenshots and prints
-  numbers only.
-
-A quick check with an image of the text `Invoice 4512 Policy`:
-
-```
-> lakta index C:\temp\demo --db C:\temp\demo\test.db
-Indexing 1 images from C:\temp\demo (en-US, ar-SA) into C:\temp\demo\test.db
-Done: 1 indexed, 0 failed, in 0 s
-
-> lakta search invoice --db C:\temp\demo\test.db
-2026-11-28 20:18  C:\temp\demo\sample.png
-    Invoice 4512 Policy
-```
+- `lakta bench` measures OCR speed on a sample of your screenshots.
 
 ## Known limitations
 
-- **Windows 10:** Win+Shift+S copies the snip to the clipboard without saving a
-  file, so Lakta can't see it. Screenshots saved as files (Win+PrtScn, Game
-  Bar, other tools) are indexed.
 - **Arabic-Indic digits:** Windows OCR can't read `٤٥١٢`. Typing them in a
   search still finds screenshots that show the Western digits `4512`, but a
   screenshot that shows Arabic-Indic digits can't be found by its numbers.
 - **`ال` attached to an English word** (such as `الـPolicy`) is read as
   `PolicyJl`. Searching for `Policy` still finds it.
-
-## Download
-
-Installers will be attached to the first release on the GitHub Releases page.
-They are not code-signed yet, so Windows shows a SmartScreen warning ("Windows
-protected your PC") when you run one. Check the checksum published with the
-release before you choose Run anyway.
 
 ## Contributing
 
