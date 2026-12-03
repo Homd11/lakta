@@ -70,14 +70,23 @@ jobs:
         id: package
         shell: pwsh
         run: |
-          $installer = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          $installer = Get-ChildItem target/release/bundle/nsis/*-setup.exe |
+            Where-Object Name -ne "Lakta-setup.exe" | Select-Object -First 1
           if (-not $installer) { throw "No installer was built" }
           $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLower()
           # "hash  name": two spaces, the form sha256sum prints and checks.
           $sumFile = "$($installer.FullName).sha256"
           [System.IO.File]::WriteAllText($sumFile, "$hash  $($installer.Name)`n")
+          # The same file without the version in its name: the READMEs link to
+          # releases/latest/download/Lakta-setup.exe, which only resolves when
+          # the latest release has an asset of exactly that name.
+          $plain = Join-Path $installer.DirectoryName "Lakta-setup.exe"
+          Copy-Item $installer.FullName $plain
+          [System.IO.File]::WriteAllText("$plain.sha256", "$hash  Lakta-setup.exe`n")
           "installer=$($installer.FullName)" >> $env:GITHUB_OUTPUT
           "checksum=$sumFile" >> $env:GITHUB_OUTPUT
+          "plain=$plain" >> $env:GITHUB_OUTPUT
+          "plainChecksum=$plain.sha256" >> $env:GITHUB_OUTPUT
 
       - name: Create the draft release
         shell: pwsh
@@ -90,4 +99,6 @@ jobs:
             --title "Lakta $env:GITHUB_REF_NAME" `
             --generate-notes `
             "${{ steps.package.outputs.installer }}" `
-            "${{ steps.package.outputs.checksum }}"
+            "${{ steps.package.outputs.checksum }}" `
+            "${{ steps.package.outputs.plain }}" `
+            "${{ steps.package.outputs.plainChecksum }}"

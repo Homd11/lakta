@@ -3,7 +3,7 @@
 //! settings that say they need a restart.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
 use lakta_core::engine::SeenApp;
@@ -458,15 +458,24 @@ pub async fn clear_index(app: AppHandle) -> Result<SettingsDto, String> {
     blocking(move || {
         let state = app.state::<AppState>();
         let (done, answered) = channel();
-        state.indexer.send(Control::Clear(done));
+        // The indexer removes the thumbnails too, once the index is cleared:
+        // the request stays queued even if this stops waiting.
+        state.indexer.send(Control::Clear(done, state.thumbs_dir()));
         answered
             .recv_timeout(CLEAR_WAIT)
-            .map_err(|_| "the index could not be cleared".to_owned())?;
-        let removed = remove_thumbnails(&state.thumbs_dir());
-        eprintln!("cleared the index and {removed} thumbnails");
+            .map_err(clear_wait_error)?;
         gather(&app)
     })
     .await
+}
+
+/// What the window hears when the indexer hasn't answered: still at it
+/// (`"clearing"`; it clears when it gets there), or gone.
+fn clear_wait_error(error: RecvTimeoutError) -> String {
+    match error {
+        RecvTimeoutError::Timeout => "clearing".to_owned(),
+        RecvTimeoutError::Disconnected => "the index could not be cleared".to_owned(),
+    }
 }
 
 #[tauri::command]
@@ -724,6 +733,15 @@ mod tests {
         );
         assert_eq!(ask(&["fr-FR"]), None);
         assert_eq!(ask(&[]), None);
+    }
+
+    #[test]
+    fn a_clear_that_takes_long_is_reported_as_still_going() {
+        assert_eq!(clear_wait_error(RecvTimeoutError::Timeout), "clearing");
+        assert_eq!(
+            clear_wait_error(RecvTimeoutError::Disconnected),
+            "the index could not be cleared"
+        );
     }
 
     #[test]

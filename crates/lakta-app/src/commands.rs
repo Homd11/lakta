@@ -43,9 +43,18 @@ pub struct HitDto {
     pub tags: Vec<String>,
 }
 
+/// The size sent for a screenshot not read yet (taken in a game), which has
+/// none: the window lays tiles out by width over height.
+const UNREAD_SIZE: (u32, u32) = (1920, 1080);
+
 /// A hit in the window's shape. `modified` (Unix milliseconds) goes into the
 /// picture URLs so a changed file isn't shown from the cache.
 pub fn hit_dto(hit: Hit, modified: i64) -> HitDto {
+    let (width, height) = if hit.width == 0 || hit.height == 0 {
+        UNREAD_SIZE
+    } else {
+        (hit.width, hit.height)
+    };
     let name = hit
         .path
         .file_name()
@@ -61,8 +70,8 @@ pub fn hit_dto(hit: Hit, modified: i64) -> HitDto {
         path: hit.path.display().to_string(),
         name,
         folder,
-        width: hit.width,
-        height: hit.height,
+        width,
+        height,
         captured_at: hit.captured_at,
         snippet: hit.snippet,
         highlights: hit.highlights,
@@ -235,7 +244,13 @@ pub async fn init(
     Ok(InitDto {
         language: state.language.clone(),
         keys: vec!["copy", "copyText", "open", "reveal", "close"],
-        notices: notices::select(build, &dismissed, state.no_ocr, hotkey_failed),
+        notices: notices::select(
+            build,
+            &dismissed,
+            state.no_ocr,
+            hotkey_failed,
+            state.settings_broken,
+        ),
         folders: if state.folders_from_env {
             state.default_folders.clone()
         } else {
@@ -352,10 +367,15 @@ fn indexed_file(found: Result<Option<Screenshot>, impl ToString>) -> Result<Path
     }
 }
 
-/// A screenshot's whole OCR text, from the index.
-fn ocr_text(found: Result<Option<MarkedText>, impl ToString>) -> Result<String, String> {
+/// A screenshot's whole OCR text, from the index. One the index `known`s but
+/// hasn't read yet (taken in a game) is `"notRead"`, not missing.
+fn ocr_text(
+    found: Result<Option<MarkedText>, impl ToString>,
+    known: impl FnOnce() -> bool,
+) -> Result<String, String> {
     match found {
         Ok(Some(marked)) => Ok(marked.text),
+        Ok(None) if known() => Err("notRead".to_owned()),
         Ok(None) => Err("missing".to_owned()),
         Err(error) => Err(error.to_string()),
     }
@@ -399,7 +419,12 @@ pub async fn copy_image(state: State<'_, AppState>, id: i64) -> Result<(), Strin
 
 #[tauri::command]
 pub async fn copy_text(state: State<'_, AppState>, id: i64) -> Result<(), String> {
-    let text = ocr_text(lock(&state.searcher).text(id, ""))?;
+    let text = {
+        let searcher = lock(&state.searcher);
+        ocr_text(searcher.text(id, ""), || {
+            searcher.screenshot(id).is_ok_and(|shot| shot.is_some())
+        })?
+    };
     tauri::async_runtime::spawn_blocking(move || {
         clipboard::set_text(&text).map_err(|error| code(&error))
     })
@@ -584,9 +609,29 @@ mod tests {
             highlights: Vec::new(),
         }));
 
-        assert_eq!(ocr_text(found), Ok("Invoice 4512".to_owned()));
+        assert_eq!(ocr_text(found, || false), Ok("Invoice 4512".to_owned()));
         let none: Result<Option<MarkedText>, String> = Ok(None);
-        assert_eq!(ocr_text(none), Err("missing".to_owned()));
+        assert_eq!(ocr_text(none, || false), Err("missing".to_owned()));
+    }
+
+    #[test]
+    fn a_screenshot_whose_text_is_not_read_yet_says_so() {
+        // Taken in a game: it is in the index, its text comes after the game.
+        let none: Result<Option<MarkedText>, String> = Ok(None);
+
+        assert_eq!(ocr_text(none, || true), Err("notRead".to_owned()));
+    }
+
+    #[test]
+    fn a_hit_not_read_yet_is_sent_with_a_usable_size() {
+        // A screenshot taken in a game has no size until it is read; the
+        // window divides by it.
+        let mut pending = hit(r"C:\Shots\a.png");
+        (pending.width, pending.height) = (0, 0);
+
+        let dto = hit_dto(pending, 7);
+
+        assert_eq!((dto.width, dto.height), (1920, 1080));
     }
 
     #[test]

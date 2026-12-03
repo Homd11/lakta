@@ -35,8 +35,9 @@ pub enum Control {
     },
     /// The OCR languages turned on changed.
     Languages(Vec<String>),
-    /// Forget everything read, answer on the sender, then read it all again.
-    Clear(Sender<()>),
+    /// Forget everything read and delete the thumbnails in the folder, answer
+    /// on the sender, then read it all again.
+    Clear(Sender<()>, PathBuf),
 }
 
 /// How the rest of the app talks to the thread.
@@ -106,6 +107,13 @@ pub fn start(
         .map_err(|_| "the indexing thread stopped while starting".to_owned())?
 }
 
+/// Deletes the cached thumbnails after the index was cleared: their names
+/// hold screenshot ids, which start again from 1.
+fn remove_thumbnails(dir: &Path) {
+    let removed = crate::settings_api::remove_thumbnails(dir);
+    eprintln!("cleared the index and {removed} thumbnails");
+}
+
 /// Answers the requests that need only the engine, for a thread with nothing
 /// to read with (no OCR language, or no workers): searching what is already
 /// indexed still works, and so do clearing and the folder limits. Returns
@@ -113,9 +121,10 @@ pub fn start(
 fn park(engine: &Engine<WindowsRecognizer>, control_rx: &Receiver<Control>) {
     while let Ok(control) = control_rx.recv() {
         match control {
-            Control::Clear(done) => {
-                if let Err(error) = engine.clear_index() {
-                    eprintln!("Indexing problem: {error}");
+            Control::Clear(done, thumbs) => {
+                match engine.clear_index() {
+                    Ok(()) => remove_thumbnails(&thumbs),
+                    Err(error) => eprintln!("Indexing problem: {error}"),
                 }
                 let _ = done.send(());
             }
@@ -358,7 +367,7 @@ impl Loop {
                         self.apply_scope(folders, watched, &skipped);
                     }
                     Control::Languages(languages) => self.apply_languages(languages),
-                    Control::Clear(done) => self.clear(done),
+                    Control::Clear(done, thumbs) => self.clear(done, &thumbs),
                 }
             }
 
@@ -477,10 +486,13 @@ impl Loop {
     }
 
     /// Forgets everything read, tells the caller, and reads it all again.
-    fn clear(&mut self, done: Sender<()>) {
+    fn clear(&mut self, done: Sender<()>, thumbs: &Path) {
         let result = self.engine.clear_index();
         let cleared = result.is_ok();
         self.note(result);
+        if cleared {
+            remove_thumbnails(thumbs);
+        }
         let _ = done.send(());
         if cleared {
             eprintln!("The index was cleared; reading the folders again.");
@@ -502,7 +514,7 @@ impl Loop {
     /// Ends the sessions of games that have exited. The process list is read
     /// from a snapshot; no game process is ever opened.
     fn check_sessions(&mut self) {
-        let pids = match self.engine.open_session_pids() {
+        let pids = match self.engine.watched_pids() {
             Ok(pids) if !pids.is_empty() => pids,
             Ok(_) => return,
             Err(error) => {

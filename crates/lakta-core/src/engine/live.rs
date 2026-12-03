@@ -456,7 +456,7 @@ impl<R: TextRecognizer> Engine<R> {
         let Some(mut task) = self.in_flight.borrow_mut().remove(&file_key) else {
             return Ok(Vec::new());
         };
-        if self.is_excluded(&job.path)? {
+        if self.is_excluded(&job.path, Some((job.size, job.modified)))? {
             // Skipped or removed while it was being read: nothing is stored.
             return Ok(Vec::new());
         }
@@ -484,7 +484,7 @@ impl<R: TextRecognizer> Engine<R> {
         let mut outcomes = Vec::new();
         match result {
             Ok(recognition) => {
-                self.store(
+                let stored = self.store(
                     &job.path,
                     &recognition,
                     job.size,
@@ -493,7 +493,9 @@ impl<R: TextRecognizer> Engine<R> {
                     job.hash.as_deref(),
                     task.clue.as_ref(),
                 )?;
-                outcomes.push(Outcome::Indexed(job.path));
+                if stored {
+                    outcomes.push(Outcome::Indexed(job.path));
+                }
             }
             Err(message) => {
                 if let Retry::Later(delay) =
@@ -522,11 +524,12 @@ impl<R: TextRecognizer> Engine<R> {
         if !is_indexable_image(path) {
             return Ok(());
         }
-        if self.is_excluded(path)? {
+        let probed = self.probe.stat(path);
+        if self.is_excluded(path, seen(&probed))? {
             self.queue.borrow_mut().remove(&key(path));
             return Ok(());
         }
-        let stat = match self.probe.stat(path) {
+        let stat = match probed {
             Ok(Some(stat)) => Some(stat),
             Ok(None) => return self.queue_removal(path, backlog),
             // Can't tell (not "missing"): queued anyway, so it is retried and
@@ -647,10 +650,11 @@ impl<R: TextRecognizer> Engine<R> {
         now: i64,
         outcomes: &mut Vec<Outcome>,
     ) -> Result<Option<Job>> {
-        if self.is_excluded(&task.path)? {
+        let probed = self.probe.stat(&task.path);
+        if self.is_excluded(&task.path, seen(&probed))? {
             return Ok(None);
         }
-        let stat = match self.probe.stat(&task.path) {
+        let stat = match probed {
             Ok(Some(stat)) => stat,
             Ok(None) => {
                 // Deleted before we got to it.
@@ -850,23 +854,35 @@ impl<R: TextRecognizer> Engine<R> {
     /// read then upgrades this same record.
     fn mark_skipped_cloud(&self, path: &Path, stat: &FileStat) -> Result<()> {
         let tx = self.db.unchecked_transaction()?;
-        let id: i64 = self.db.query_row(
-            "INSERT INTO screenshot
-                     (path, text, words, width, height, captured_at, size, modified, status,
-                      content_hash)
-                 VALUES (?1, '', '[]', 0, 0, ?4, ?3, ?2, 'skipped_cloud', NULL)
-             ON CONFLICT (path) DO UPDATE SET
-                 text = '', words = '[]', width = 0, height = 0, captured_at = ?4,
-                 size = ?3, modified = ?2, status = 'skipped_cloud', content_hash = NULL
-             RETURNING id",
-            params![
-                path.to_string_lossy(),
-                stat.modified,
-                stat.size as i64,
-                stat.modified.div_euclid(1000)
-            ],
-            |row| row.get(0),
-        )?;
+        let id: Option<i64> = self
+            .db
+            .query_row(
+                &format!(
+                    "INSERT INTO screenshot
+                         (path, text, words, width, height, captured_at, size, modified, status,
+                          content_hash)
+                     SELECT ?1, '', '[]', 0, 0, ?4, ?3, ?2, 'skipped_cloud', NULL
+                     WHERE {}
+                 ON CONFLICT (path) DO UPDATE SET
+                     text = '', words = '[]', width = 0, height = 0, captured_at = ?4,
+                     size = ?3, modified = ?2, status = 'skipped_cloud', content_hash = NULL
+                 RETURNING id",
+                    not_removed(5, 3, 2)
+                ),
+                params![
+                    path.to_string_lossy(),
+                    stat.modified,
+                    stat.size as i64,
+                    stat.modified.div_euclid(1000),
+                    key(path)
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        // Taken out of search meanwhile: nothing to record.
+        let Some(id) = id else {
+            return Ok(());
+        };
         self.delete_search_rows(id)?;
         tx.commit()?;
         Ok(())
@@ -897,22 +913,34 @@ impl<R: TextRecognizer> Engine<R> {
     /// searchable, so the next `reconcile` knows to try it again.
     fn mark_failed(&self, path: &Path, stat: &FileStat) -> Result<()> {
         let tx = self.db.unchecked_transaction()?;
-        let id: i64 = self.db.query_row(
-            "INSERT INTO screenshot
-                     (path, text, words, width, height, captured_at, size, modified, status)
-                 VALUES (?1, '', '[]', 0, 0, ?4, ?3, ?2, 'failed')
-             ON CONFLICT (path) DO UPDATE SET
-                 text = '', words = '[]', width = 0, height = 0, captured_at = ?4,
-                 size = ?3, modified = ?2, status = 'failed'
-             RETURNING id",
-            params![
-                path.to_string_lossy(),
-                stat.modified,
-                stat.size as i64,
-                stat.modified.div_euclid(1000)
-            ],
-            |row| row.get(0),
-        )?;
+        let id: Option<i64> = self
+            .db
+            .query_row(
+                &format!(
+                    "INSERT INTO screenshot
+                         (path, text, words, width, height, captured_at, size, modified, status)
+                     SELECT ?1, '', '[]', 0, 0, ?4, ?3, ?2, 'failed'
+                     WHERE {}
+                 ON CONFLICT (path) DO UPDATE SET
+                     text = '', words = '[]', width = 0, height = 0, captured_at = ?4,
+                     size = ?3, modified = ?2, status = 'failed'
+                 RETURNING id",
+                    not_removed(5, 3, 2)
+                ),
+                params![
+                    path.to_string_lossy(),
+                    stat.modified,
+                    stat.size as i64,
+                    stat.modified.div_euclid(1000),
+                    key(path)
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        // Taken out of search meanwhile: nothing to record.
+        let Some(id) = id else {
+            return Ok(());
+        };
         self.delete_search_rows(id)?;
         tx.commit()?;
         Ok(())
@@ -944,6 +972,14 @@ impl<R: TextRecognizer> Engine<R> {
 enum Retry {
     Later(i64),
     GaveUp,
+}
+
+/// The size and modified time a probe saw, if it saw the file.
+fn seen(probed: &std::result::Result<Option<FileStat>, String>) -> Option<(u64, i64)> {
+    match probed {
+        Ok(Some(stat)) => Some((stat.size, stat.modified)),
+        _ => None,
+    }
 }
 
 impl<R: TextRecognizer> Engine<R> {
@@ -983,6 +1019,25 @@ impl<R: TextRecognizer> Engine<R> {
 pub(super) const MIGRATE_8_TO_9: &str = "
     CREATE TABLE removed_path (path TEXT PRIMARY KEY NOT NULL);
 ";
+
+/// Version 9 to 10, in place: the size and modified time of the file that was
+/// taken out of search, so a different file saved later under the same name
+/// is read. Entries from version 9 have neither and keep the whole path out.
+pub(super) const MIGRATE_9_TO_10: &str = "
+    ALTER TABLE removed_path ADD COLUMN size INTEGER;
+    ALTER TABLE removed_path ADD COLUMN modified INTEGER;
+";
+
+/// A condition that holds unless the user took this file out of search: the
+/// file's canonical key, size and modified time are parameters `key`, `size`
+/// and `modified`. Put in the write itself, it sees a removal committed on
+/// another connection a moment earlier.
+pub(super) fn not_removed(key: usize, size: usize, modified: usize) -> String {
+    format!(
+        "NOT EXISTS (SELECT 1 FROM removed_path WHERE path = ?{key}
+           AND (size IS NULL OR ?{size} IS NULL OR (size = ?{size} AND modified = ?{modified})))"
+    )
+}
 
 impl<R: TextRecognizer> Engine<R> {
     /// Limits what Lakta reads. `skipped` folders (and everything inside
@@ -1057,20 +1112,22 @@ impl<R: TextRecognizer> Engine<R> {
     }
 
     /// Whether `path` is out of bounds: outside the watched folders, inside
-    /// a skipped one, or taken out of search by the user.
-    fn is_excluded(&self, path: &Path) -> Result<bool> {
+    /// a skipped one, or taken out of search by the user. A file of another
+    /// `seen` size or time than the one removed is a new one, and in bounds;
+    /// without `seen`, a removed path is out.
+    fn is_excluded(&self, path: &Path, seen: Option<(u64, i64)>) -> Result<bool> {
         let path_key = key(path);
         if self.scope.borrow().excludes(&path_key) {
             return Ok(true);
         }
-        Ok(self
-            .db
-            .query_row(
-                "SELECT 1 FROM removed_path WHERE path = ?1",
-                [&path_key],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some())
+        let (size, modified) = seen.map_or((None, None), |(size, modified)| {
+            (Some(size as i64), Some(modified))
+        });
+        let kept: bool = self.db.query_row(
+            &format!("SELECT {}", not_removed(1, 2, 3)),
+            params![path_key, size, modified],
+            |row| row.get(0),
+        )?;
+        Ok(!kept)
     }
 }

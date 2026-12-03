@@ -763,7 +763,11 @@ export async function createMock(params) {
       backdrop: params.has("acrylic"),
       query: params.get("q") ?? "",
       keys: ["copy", "copyText", "open", "reveal", "close"],
-      notices: [params.has("win10") && "win10", params.has("noocr") && "noOcr"].filter(Boolean),
+      notices: [
+        params.has("win10") && "win10",
+        params.has("noocr") && "noOcr",
+        params.has("badsettings") && "settings",
+      ].filter(Boolean),
       folders: ["C:\\Users\\you\\Pictures\\Screenshots", "C:\\Users\\you\\Videos\\Captures"],
     }),
     status: async () => ({ ...status }),
@@ -855,7 +859,9 @@ export async function createMock(params) {
       settings.skipped = settings.skipped.filter((folder) => folder.path !== path);
       return structuredClone(settings);
     },
+    // ?fail=clearing: the indexer is still busy when the wait runs out.
     clearIndex: async () => {
+      fail();
       settings.screenshots = 0;
       return structuredClone(settings);
     },

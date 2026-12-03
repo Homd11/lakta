@@ -132,6 +132,18 @@ impl<R: TextRecognizer> Engine<R> {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// The process ids to check for being alive and report to
+    /// `processes_alive`: the open sessions', and the game in front's.
+    pub fn watched_pids(&self) -> Result<Vec<u32>> {
+        let mut pids = self.open_session_pids()?;
+        // Its session may be missing (a failed write): `processes_alive`
+        // must still hear about it, or it ends the pause.
+        if let Some(pid) = self.game_pid.get().filter(|pid| !pids.contains(pid)) {
+            pids.push(pid);
+        }
+        Ok(pids)
+    }
+
     /// Which processes still run, as far as the caller can tell: every open
     /// session whose pid is not in `alive` ends now. A session with
     /// screenshots is reported, for the review that follows a game.

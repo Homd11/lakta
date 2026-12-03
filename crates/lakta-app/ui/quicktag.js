@@ -104,7 +104,8 @@ async function change(call) {
 
 function add(text) {
   const tag = text.trim().replace(/\s+/g, " ");
-  if (!tag) return;
+  // While the last change is saving, the tag stays in the field for Enter again.
+  if (!tag || busy) return;
   ui.newTag.value = "";
   if (!hasTag(suggestions, tag)) suggestions.unshift(tag);
   if (hasTag(shot.tags, tag)) {

@@ -109,7 +109,7 @@ fn setup(app: &mut tauri::App) -> Result<(), String> {
     let data_dir = config::data_dir()?;
     std::fs::create_dir_all(&data_dir)
         .map_err(|error| format!("{}: {error}", data_dir.display()))?;
-    let settings = Settings::load(&data_dir.join("settings.json"));
+    let (settings, settings_broken) = Settings::load_reporting(&data_dir.join("settings.json"));
     // The folders: `LAKTA_FOLDERS` beats what the user saved, which beats
     // the defaults (Screenshots, and Captures when it exists).
     let default_folders = config::watched_folders();
@@ -173,6 +173,7 @@ fn setup(app: &mut tauri::App) -> Result<(), String> {
         default_folders,
         folders_from_env,
         no_ocr: started.no_ocr,
+        settings_broken,
         windows_build: system::windows_build().unwrap_or(u32::MAX),
         backdrop: Mutex::new(std::collections::HashSet::new()),
         shortcut: Mutex::new(Shortcut::default()),

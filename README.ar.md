@@ -14,10 +14,10 @@
 
 ## التنزيل
 
-**[نزّل «لقطة» لويندوز](https://github.com/Homd11/lakta/releases/latest/download/Lakta_0.1.0_x64-setup.exe)**
+**[نزّل «لقطة» لويندوز](https://github.com/Homd11/lakta/releases/latest/download/Lakta-setup.exe)**
 (3 ميغابايت، لويندوز 11 وويندوز 10 22H2، بنظام 64 بت)
 
-1. افتح الملف الذي نزّلته، `Lakta_0.1.0_x64-setup.exe`.
+1. افتح الملف الذي نزّلته، `Lakta-setup.exe`.
 2. قد يعرض ويندوز الرسالة **«Windows protected your PC»**، لأن «لقطة» جديد وغير موقَّع
    بعد. اضغط **More info** ثم **Run anyway**.
 3. يُثبَّت خلال ثوانٍ، دون كلمة مرور المسؤول.
@@ -43,8 +43,9 @@
 
 ## التثبيت بالتفصيل
 
-ملف التثبيت هو `Lakta_0.1.0_x64-setup.exe`، من
-[صفحة الإصدارات](https://github.com/Homd11/lakta/releases). يُثبَّت لحسابك أنت فقط، ولا
+ملف التثبيت هو `Lakta-setup.exe`، من
+[صفحة الإصدارات](https://github.com/Homd11/lakta/releases)، وفيها أيضًا لكل إصدار
+الملف نفسه باسم يحمل رقم الإصدار. يُثبَّت لحسابك أنت فقط، ولا
 يحتاج إلى صلاحيات المسؤول. ملف التثبيت واحد للعربية والإنجليزية، ويختار لغة ويندوز عندك.
 
 **SmartScreen.** ملف التثبيت غير موقَّع رقميًا، لأن التوقيع يكلّف مالًا و«لقطة»
@@ -55,13 +56,13 @@
 **تحقق من المجموع الاختباري.** لكل إصدار ملف `.sha256` بجوار ملف التثبيت. في PowerShell:
 
 ```
-Get-FileHash .\Lakta_0.1.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Lakta-setup.exe -Algorithm SHA256
 ```
 
 أو في موجّه الأوامر:
 
 ```
-certutil -hashfile Lakta_0.1.0_x64-setup.exe SHA256
+certutil -hashfile Lakta-setup.exe SHA256
 ```
 
 يجب أن تطابق القيمة الناتجة ما في ملف `.sha256` (لا فرق بين الحروف الكبيرة والصغيرة). إن لم تتطابق

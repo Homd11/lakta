@@ -390,9 +390,14 @@ impl Tagger {
             return Ok(None);
         };
         let tx = self.db.unchecked_transaction()?;
+        // With the file's size and time: a different file saved later under
+        // the same name is a new screenshot, and is read.
         self.db.execute(
-            "INSERT OR IGNORE INTO removed_path (path) VALUES (?1)",
-            [super::live::key(Path::new(&path))],
+            "INSERT INTO removed_path (path, size, modified)
+             SELECT ?1, size, modified FROM screenshot WHERE id = ?2
+             ON CONFLICT (path) DO UPDATE SET
+                 size = excluded.size, modified = excluded.modified",
+            params![super::live::key(Path::new(&path)), id],
         )?;
         for table in ["search_index", "search_words"] {
             self.db

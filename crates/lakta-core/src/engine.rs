@@ -182,7 +182,7 @@ const MAX_RESULTS: i64 = 200;
 /// user's tags, which can't be rebuilt: change it only by migrating in place,
 /// and refuse (never drop) an index from a newer version. Versions below 5
 /// predate any user data and are still rebuilt.
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 
 /// Version 5 to 6, in place: the app clue columns. Rebuilding would mean
 /// reading every screenshot again, which takes minutes.
@@ -278,7 +278,10 @@ impl<R: TextRecognizer> Engine<R> {
             if version <= 7 {
                 db.execute_batch(tags::MIGRATE_7_TO_8)?;
             }
-            db.execute_batch(live::MIGRATE_8_TO_9)?;
+            if version <= 8 {
+                db.execute_batch(live::MIGRATE_8_TO_9)?;
+            }
+            db.execute_batch(live::MIGRATE_9_TO_10)?;
             db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         } else if version != SCHEMA_VERSION {
@@ -293,6 +296,7 @@ impl<R: TextRecognizer> Engine<R> {
             db.execute_batch(SCHEMA)?;
             db.execute_batch(tags::MIGRATE_7_TO_8)?;
             db.execute_batch(live::MIGRATE_8_TO_9)?;
+            db.execute_batch(live::MIGRATE_9_TO_10)?;
             db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -370,10 +374,12 @@ impl<R: TextRecognizer> Engine<R> {
             content_hash,
             None,
         )
+        .map(|_| ())
     }
 
     /// Stores what OCR found in `path` as indexed. A new `clue` is recorded;
-    /// without one, whatever clue the file already has is kept.
+    /// without one, whatever clue the file already has is kept. `false` when
+    /// nothing was stored: the user took this file out of search.
     #[allow(clippy::too_many_arguments)]
     fn store(
         &self,
@@ -384,7 +390,7 @@ impl<R: TextRecognizer> Engine<R> {
         captured_at: i64,
         content_hash: Option<&str>,
         clue: Option<&clue::Clue>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let (width, height) = (recognition.width, recognition.height);
         let merged = merge(&recognition.outputs);
         let text = merged.text();
@@ -395,12 +401,17 @@ impl<R: TextRecognizer> Engine<R> {
         // all written or none are. (Otherwise stopping between statements
         // could leave a file marked indexed that search cannot find.)
         let tx = self.db.unchecked_transaction()?;
-        let (id, app, app_exe, title): (i64, Option<String>, Option<String>, Option<String>) =
-            self.db.query_row(
-                "INSERT INTO screenshot
+        // Unless the file was taken out of search, checked in this same
+        // write: the removal may have just been committed by the tagger.
+        let stored: Option<(i64, StoredClue)> = self
+            .db
+            .query_row(
+                &format!(
+                    "INSERT INTO screenshot
                      (path, text, words, width, height, captured_at, size, modified, status,
                       content_hash, app, app_exe, title)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'indexed', ?9, ?10, ?11, ?12)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'indexed', ?9, ?10, ?11, ?12
+                 WHERE {}
              ON CONFLICT (path) DO UPDATE SET
                  text = excluded.text, words = excluded.words,
                  width = excluded.width, height = excluded.height,
@@ -411,6 +422,8 @@ impl<R: TextRecognizer> Engine<R> {
                  app_exe = COALESCE(excluded.app_exe, app_exe),
                  title = COALESCE(excluded.title, title)
              RETURNING id, app, app_exe, title",
+                    live::not_removed(13, 7, 8)
+                ),
                 params![
                     path.to_string_lossy(),
                     text,
@@ -425,9 +438,14 @@ impl<R: TextRecognizer> Engine<R> {
                     clue.map(|clue| &clue.app).filter(|app| !app.is_empty()),
                     clue.map(|clue| &clue.exe).filter(|exe| !exe.is_empty()),
                     clue.and_then(|clue| clue.title.as_ref()),
+                    live::key(path),
                 ],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )?;
+                |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?, row.get(3)?))),
+            )
+            .optional()?;
+        let Some((id, (app, app_exe, title))) = stored else {
+            return Ok(false);
+        };
         let (name, folder, body) = (normalize(&name), normalize(&folder), normalize(&text));
         // The search rows follow the stored clue, which may be an older one.
         let app = app.map_or_else(String::new, |app| {
@@ -440,7 +458,7 @@ impl<R: TextRecognizer> Engine<R> {
             self.link_session(id, exe, captured_at)?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     fn delete_search_rows(&self, id: i64) -> Result<()> {
@@ -473,6 +491,9 @@ impl<R: TextRecognizer> Engine<R> {
         search::marks(&self.db, &*self.clock, text, ids)
     }
 }
+
+/// The app clue a stored screenshot ends up with: app, exe and title.
+type StoredClue = (Option<String>, Option<String>, Option<String>);
 
 /// Adds screenshot `id` to both search tables. All text is already normalized.
 fn write_search_rows(
@@ -3256,6 +3277,26 @@ mod tests {
     }
 
     #[test]
+    fn the_game_in_front_is_checked_even_when_its_session_was_not_recorded() {
+        // Another game's session is open, and this one's write failed (the
+        // index was busy): its process must still be among those checked,
+        // or the pause ends while it is being played.
+        let live = live_blank();
+        live.engine
+            .window_changed(game_win(BASE - 5000, "arena.exe", 42, true));
+        live.engine
+            .window_changed(game_win(BASE - 4000, "other.exe", 7, true));
+        live.engine
+            .db
+            .execute("DELETE FROM game_session WHERE pid = 7", [])
+            .unwrap();
+
+        assert_eq!(live.engine.watched_pids().unwrap(), vec![42, 7]);
+        live.engine.processes_alive(&[42, 7]).unwrap();
+        assert!(live.engine.status().in_game);
+    }
+
+    #[test]
     fn no_ocr_runs_while_in_game_and_it_resumes_after() {
         let live = live_reading_snip();
         live.engine
@@ -4179,7 +4220,7 @@ mod tests {
             .db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, SCHEMA_VERSION);
     }
 
     const UMLAUT_DIR: &str = r"C:\Shots\Ünï";
@@ -4255,8 +4296,7 @@ mod tests {
             .remove_from_search(a)
             .unwrap();
 
-        // The file is saved again, and Windows reports it in other letter case.
-        live.disk.put(SHOT_A, 5000, T0 + 10);
+        // Windows reports the same file again, once in other letter case.
         live.engine
             .file_changed(Path::new(r"C:\SHOTS\A.PNG"))
             .unwrap();
@@ -4299,6 +4339,78 @@ mod tests {
 
         assert!(outcomes.is_empty());
         assert!(live.engine.search("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_screenshot_removed_just_before_its_text_is_stored_stays_out() {
+        // The removal commits on the tagger's connection after the engine
+        // last looked at the list: the write itself must see it.
+        let dir = TempDir::new("lakta-remove-race");
+        let live = live_with_files(&dir, &[(SHOT_A, "alpha words")]);
+        let a = id_of(&live.engine, SHOT_A);
+        Tagger::open(&dir.join("lakta.db"))
+            .unwrap()
+            .remove_from_search(a)
+            .unwrap();
+
+        // `index_file` stores without looking at the list first.
+        live.engine.index_file(Path::new(SHOT_A), T0).unwrap();
+
+        assert!(live.engine.search("alpha").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_new_file_saved_under_a_removed_screenshots_name_is_read() {
+        // A tool that saves every capture under the same name: taking one
+        // capture out of search must not hide all the later ones.
+        let dir = TempDir::new("lakta-remove-reused");
+        let live = live_with_files(&dir, &[(SHOT_A, "alpha words")]);
+        let a = id_of(&live.engine, SHOT_A);
+        Tagger::open(&dir.join("lakta.db"))
+            .unwrap()
+            .remove_from_search(a)
+            .unwrap();
+
+        live.disk.put(SHOT_A, 5000, T0 + 10);
+        live.engine.file_changed(Path::new(SHOT_A)).unwrap();
+        live.run_for(10_000);
+
+        assert_eq!(paths(&live.engine.search("alpha").unwrap()), vec![SHOT_A]);
+    }
+
+    #[test]
+    fn a_screenshot_removed_before_sizes_were_kept_stays_out() {
+        // Version 9 remembered only the path.
+        let dir = TempDir::new("lakta-engine-v9");
+        let db = dir.join("lakta.db");
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch(&schema_v8().replace(
+                "PRAGMA user_version = 8;",
+                &format!(
+                    "CREATE TABLE removed_path (path TEXT PRIMARY KEY NOT NULL);
+                     INSERT INTO removed_path VALUES ('{}');
+                     PRAGMA user_version = 9;",
+                    SHOT_A.to_lowercase()
+                ),
+            ))
+            .unwrap();
+        let live = Live::at(
+            &db,
+            FakeOcr::new(&["en-US"]).reads(SHOT_A, "en-US", 0, "alpha words"),
+        );
+
+        live.disk.put(SHOT_A, 5000, T0 + 10);
+        live.engine.reconcile(&folders(&[SHOTS])).unwrap();
+        live.run_for(10_000);
+
+        assert!(live.engine.search("alpha").unwrap().is_empty());
+        let version: i64 = live
+            .engine
+            .db
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 10);
     }
 
     #[test]

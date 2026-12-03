@@ -67,31 +67,54 @@ fn game_in_front(app: &AppHandle) -> bool {
         .is_some_and(|state| lock(&state.status).state == "game")
 }
 
-fn open(app: &AppHandle, session: Option<i64>) {
-    let url = page(session);
+/// Sessions that ended while a review was open, oldest first: each opens
+/// when the review before it closes.
+static QUEUED: Mutex<Vec<i64>> = Mutex::new(Vec::new());
 
+/// Adds session `id` to those waiting for the open review, once.
+fn wait_turn(queue: &mut Vec<i64>, id: i64) {
+    if !queue.contains(&id) {
+        queue.push(id);
+    }
+}
+
+fn open(app: &AppHandle, session: Option<i64>) {
     if let Some(existing) = app.get_webview_window(LABEL) {
-        match existing.url() {
-            Ok(mut current) => {
-                // Navigate in place: the page reads its session from the URL.
-                let (path, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
-                current.set_path(path);
-                current.set_query((!query.is_empty()).then_some(query));
-                eprintln!("review: moving to session {session:?}");
-                if let Err(error) = existing.navigate(current) {
-                    eprintln!("review: {error}");
-                }
-            }
-            Err(error) => eprintln!("review: {error}"),
+        // Its page holds the tags being added until Save: moving it to
+        // another session would lose them. A new session waits its turn.
+        if let Some(id) = session {
+            wait_turn(&mut lock(&QUEUED), id);
+            eprintln!("review: session {id} waits for the open one");
         }
         let _ = existing.unminimize();
         let _ = existing.show();
         let _ = existing.set_focus();
         return;
     }
-    if let Err(error) = create(app, &url) {
+    if let Err(error) = create(app, &page(session)) {
         eprintln!("review: {error}");
     }
+}
+
+/// Opens the review of the next waiting session, once the closed window is
+/// gone (its label must be free). On its own thread: window creation must
+/// not run in an event handler.
+fn open_next(app: &AppHandle) {
+    let next = {
+        let mut queue = lock(&QUEUED);
+        (!queue.is_empty()).then(|| queue.remove(0))
+    };
+    let Some(id) = next else { return };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        for _ in 0..50 {
+            if app.get_webview_window(LABEL).is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        open(&app, Some(id));
+    });
 }
 
 fn create(app: &AppHandle, url: &str) -> tauri::Result<WebviewWindow> {
@@ -119,6 +142,13 @@ fn create(app: &AppHandle, url: &str) -> tauri::Result<WebviewWindow> {
         builder = builder.data_directory(dir);
     }
     let window = builder.build()?;
+    // Saved, skipped or closed any other way: the next session's turn.
+    let next = app.clone();
+    window.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            open_next(&next);
+        }
+    });
     // Unlike the search window, nothing hides this one on losing focus.
     window::style(&window);
     // A new window from a background app is shown behind the one in front;
@@ -162,6 +192,16 @@ mod tests {
             session_to_review(&Outcome::Removed(std::path::PathBuf::from("a.png"))),
             None
         );
+    }
+
+    #[test]
+    fn sessions_wait_their_turn_once_each() {
+        let mut queue = Vec::new();
+        wait_turn(&mut queue, 7);
+        wait_turn(&mut queue, 8);
+        wait_turn(&mut queue, 7);
+
+        assert_eq!(queue, vec![7, 8]);
     }
 
     #[test]

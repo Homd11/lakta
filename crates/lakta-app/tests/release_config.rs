@@ -127,3 +127,21 @@ fn every_window_turns_off_webview2s_own_network_use() {
         assert!(window.contains(switch), "BROWSER_ARGS lacks {switch}");
     }
 }
+
+#[test]
+fn the_download_links_keep_working_after_the_next_release() {
+    // `releases/latest/download/<name>` only finds an asset of exactly that
+    // name, so the READMEs link to one without a version, which every
+    // release uploads next to the versioned installer.
+    let repo = app_dir().join("../..");
+    let workflow = read(&repo.join(".github/workflows/release.yml"));
+    assert!(workflow.contains("Lakta-setup.exe"));
+    for readme in ["README.md", "README.ar.md"] {
+        let text = read(&repo.join(readme));
+        assert!(
+            text.contains("releases/latest/download/Lakta-setup.exe"),
+            "{readme}"
+        );
+        assert!(!text.contains("latest/download/Lakta_"), "{readme}");
+    }
+}

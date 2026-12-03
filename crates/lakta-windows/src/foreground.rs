@@ -40,12 +40,16 @@ use crate::{Error, Result};
 /// needs no locking) reports to, and what it remembers between calls.
 type Sink = Box<dyn Fn(WindowEvent)>;
 
+/// What makes a report new: exe, title, fullscreen and process. A game
+/// relaunched under the same title is a new process the engine must hear of.
+type Reported = (String, String, bool, u32);
+
 thread_local! {
     static SINK: RefCell<Option<Sink>> = const { RefCell::new(None) };
     /// The window now in front: a title change only counts for this one.
     static FRONT: Cell<isize> = const { Cell::new(0) };
-    /// The last (exe, title) reported, so repeats aren't sent again.
-    static LAST: RefCell<Option<(String, String, bool)>> = const { RefCell::new(None) };
+    /// The last window reported, so repeats aren't sent again.
+    static LAST: RefCell<Option<Reported>> = const { RefCell::new(None) };
     /// Whether the last report said fullscreen: the timer only looks again.
     static LAST_FULLSCREEN: Cell<bool> = const { Cell::new(false) };
     static NAMES: RefCell<HashMap<PathBuf, String>> = RefCell::new(HashMap::new());
@@ -162,13 +166,7 @@ fn report(window: HWND) {
     let Some(event) = describe(window) else {
         return;
     };
-    let same = LAST.with(|last| {
-        let mut last = last.borrow_mut();
-        let key = (event.exe.clone(), event.title.clone(), event.fullscreen);
-        let same = last.as_ref() == Some(&key);
-        *last = Some(key);
-        same
-    });
+    let same = LAST.with(|last| repeats(&mut last.borrow_mut(), &event));
     LAST_FULLSCREEN.set(event.fullscreen);
     if !same {
         SINK.with(|sink| {
@@ -177,6 +175,19 @@ fn report(window: HWND) {
             }
         });
     }
+}
+
+/// Whether `event` says nothing new since `last`, which it then becomes.
+fn repeats(last: &mut Option<Reported>, event: &WindowEvent) -> bool {
+    let key = (
+        event.exe.clone(),
+        event.title.clone(),
+        event.fullscreen,
+        event.pid,
+    );
+    let same = last.as_ref() == Some(&key);
+    *last = Some(key);
+    same
 }
 
 fn describe(window: HWND) -> Option<WindowEvent> {
@@ -357,4 +368,36 @@ fn query(block: &[u32], name: &str) -> Option<(*const u8, usize)> {
     };
     (found.as_bool() && !pointer.is_null() && length > 0)
         .then_some((pointer.cast_const().cast(), length as usize))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(exe: &str, title: &str, pid: u32) -> WindowEvent {
+        WindowEvent {
+            at: 0,
+            exe: exe.to_owned(),
+            app: String::new(),
+            title: title.to_owned(),
+            class: String::new(),
+            pid,
+            fullscreen: true,
+        }
+    }
+
+    #[test]
+    fn the_same_window_again_is_a_repeat() {
+        let mut last = None;
+        assert!(!repeats(&mut last, &event("arena.exe", "Arena", 42)));
+        assert!(repeats(&mut last, &event("arena.exe", "Arena", 42)));
+    }
+
+    #[test]
+    fn a_relaunched_game_is_not_a_repeat() {
+        // Same exe and title, new process: the engine needs its pid.
+        let mut last = None;
+        repeats(&mut last, &event("arena.exe", "Arena", 42));
+        assert!(!repeats(&mut last, &event("arena.exe", "Arena", 43)));
+    }
 }

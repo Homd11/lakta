@@ -103,11 +103,34 @@ pub fn effective_language(setting: &str, windows: &str) -> String {
 
 impl Settings {
     /// Reads `path`; anything unreadable gives the defaults.
+    #[cfg(test)]
     pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+        Self::load_reporting(path).0
+    }
+
+    /// Reads `path`, and says whether the file was broken. A missing or
+    /// broken file gives the defaults; a broken one is renamed to
+    /// `settings.json.bad`, so the next change doesn't overwrite what the
+    /// user had.
+    pub fn load_reporting(path: &Path) -> (Self, bool) {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return (Self::default(), false);
+        };
+        match serde_json::from_str(&text) {
+            Ok(settings) => (settings, false),
+            Err(error) => {
+                // Where, never what: the file names the user's folders.
+                eprintln!(
+                    "settings.json can't be read (line {}, column {}); using the defaults",
+                    error.line(),
+                    error.column()
+                );
+                if let Err(error) = std::fs::rename(path, path.with_extension("json.bad")) {
+                    eprintln!("settings.json couldn't be kept aside: {}", error.kind());
+                }
+                (Self::default(), true)
+            }
+        }
     }
 
     /// Writes the settings all at once (a temp file, then a rename), so a
@@ -283,11 +306,27 @@ mod tests {
     }
 
     #[test]
-    fn a_broken_file_gives_the_defaults() {
+    fn a_broken_file_gives_the_defaults_and_is_kept_aside() {
         let (path, dir) = temp_file("broken");
         std::fs::write(&path, "{ not json").unwrap();
 
-        assert_eq!(Settings::load(&path), Settings::default());
+        assert_eq!(Settings::load_reporting(&path), (Settings::default(), true));
+        // Kept for the user to fix, never overwritten by the next change.
+        let kept = dir.join("settings.json.bad");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "{ not json");
+        Settings::default().save(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "{ not json");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_file_is_not_reported_as_broken() {
+        let (path, dir) = temp_file("missing-report");
+
+        assert_eq!(
+            Settings::load_reporting(&path),
+            (Settings::default(), false)
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

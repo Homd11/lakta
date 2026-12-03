@@ -14,10 +14,10 @@ these demos are made-up sample data.
 
 ## Download
 
-**[Download Lakta for Windows](https://github.com/Homd11/lakta/releases/latest/download/Lakta_0.1.0_x64-setup.exe)**
+**[Download Lakta for Windows](https://github.com/Homd11/lakta/releases/latest/download/Lakta-setup.exe)**
 (3 MB, for Windows 11 and Windows 10 22H2, 64-bit)
 
-1. Open the file you downloaded, `Lakta_0.1.0_x64-setup.exe`.
+1. Open the file you downloaded, `Lakta-setup.exe`.
 2. Windows may say **"Windows protected your PC"**, because Lakta is new and
    not signed yet. Click **More info**, then **Run anyway**.
 3. It installs in a few seconds, with no administrator password.
@@ -45,8 +45,9 @@ in one go.
 
 ## Installing, in detail
 
-The installer is `Lakta_0.1.0_x64-setup.exe`, from the
-[Releases page](https://github.com/Homd11/lakta/releases). It installs for your
+The installer is `Lakta-setup.exe`, from the
+[Releases page](https://github.com/Homd11/lakta/releases), where each release
+also has it under a name with its version. It installs for your
 user only and needs no administrator rights. English and Arabic installers are
 the same file; it picks the language of your Windows.
 
@@ -60,13 +61,13 @@ published, as below.
 installer. In PowerShell:
 
 ```
-Get-FileHash .\Lakta_0.1.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Lakta-setup.exe -Algorithm SHA256
 ```
 
 or in Command Prompt:
 
 ```
-certutil -hashfile Lakta_0.1.0_x64-setup.exe SHA256
+certutil -hashfile Lakta-setup.exe SHA256
 ```
 
 The hash must equal the one in the `.sha256` file (case doesn't matter). If it

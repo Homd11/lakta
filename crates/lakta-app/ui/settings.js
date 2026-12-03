@@ -26,6 +26,8 @@ const notes = {};
 /** The shortcut being picked: { mods: Set, key }. */
 let draft;
 let confirmingClear = false;
+/** The folder whose removal is being confirmed, by path. */
+let confirmingRemove = null;
 let busy = false;
 
 // ---- Saving ----
@@ -207,11 +209,39 @@ function folderRow(key, folder, actionText, onAction, fixed) {
   return node;
 }
 
+/** Removing a folder deletes the tags on its screenshots for good, so it
+ * asks first, like clearing the index. */
+function confirmRemoveRow(folder) {
+  const text = el("div", {}, [
+    el("p", { class: "row-label" }, [el("bdi", { text: folder.path })]),
+    el("p", { class: "row-desc", text: t("settings.folders.confirmText") }),
+  ]);
+  return el("div", { class: "row" }, [
+    text,
+    el("div", { class: "confirm" }, [
+      button(t("settings.folders.confirm"), () => {
+        confirmingRemove = null;
+        save("folders", () => api.removeFolder(folder.path));
+      }, { focus: "remove-confirm" }),
+      button(t("settings.folders.cancel"), () => {
+        confirmingRemove = null;
+        render();
+      }, { focus: "remove-cancel" }),
+    ]),
+  ]);
+}
+
 function foldersPane() {
   const fixed = settings.foldersFromEnv;
   const watched = settings.folders.length
     ? settings.folders.map((folder) =>
-        folderRow("remove", folder, t("settings.folders.remove"), () => save("folders", () => api.removeFolder(folder.path)), fixed))
+        folder.path === confirmingRemove
+          ? confirmRemoveRow(folder)
+          : folderRow("remove", folder, t("settings.folders.remove"), () => {
+              confirmingRemove = folder.path;
+              render();
+              ui.pane.querySelector('[data-focus="remove-cancel"]')?.focus();
+            }, fixed))
     : [el("p", { class: "empty-row", text: t("settings.folders.none") })];
   const note = notes.folders ? [el("p", { class: "row-note warn", role: "status", text: notes.folders.text })] : [];
   // Lakta reads the files right in each folder, not the folders inside it, so
@@ -286,9 +316,16 @@ function indexPane() {
       button(t("settings.index.confirm"), () => {
         confirmingClear = false;
         save("clear", async () => {
-          const next = await api.clearIndex();
-          notes.clear = { text: t("settings.index.cleared") };
-          return next;
+          try {
+            const next = await api.clearIndex();
+            notes.clear = { text: t("settings.index.cleared") };
+            return next;
+          } catch (error) {
+            if (String(error) !== "clearing") throw error;
+            // Not failed: the indexer clears when it gets to it.
+            notes.clear = { text: t("settings.index.stillClearing") };
+            return settings;
+          }
         });
       }, { focus: "clear-confirm" }),
       button(t("settings.index.cancel"), () => {
@@ -363,6 +400,7 @@ function render() {
 function open(id) {
   section = id;
   confirmingClear = false;
+  confirmingRemove = null;
   render();
   ui.main.scrollTop = 0;
   $(`tab-${id}`).focus();

@@ -352,9 +352,11 @@ async function perform(action) {
   }
 }
 
-/** `reason` is the command's error code: "missing", "busy" or anything else. */
+/** `reason` is the command's error code: "missing", "busy", "notRead" (a
+ * screenshot taken in a game, read after it) or anything else. */
 function failureText(action, reason) {
   if (reason === "busy") return t("failed.busy");
+  if (reason === "notRead") return t("failed.copyText.notRead");
   if (reason === "missing" && action !== "copyText") {
     return t(`failed.${action === "copy" ? "copy" : action}.missing`);
   }
@@ -724,6 +726,7 @@ const NOTICES = {
   noOcr: { icon: 0xe7ba, action: "notice.noOcr.action", run: () => api.openLanguageSettings() },
   hotkey: { icon: 0xe7ba },
   error: { icon: 0xe783 },
+  settings: { icon: 0xe7ba },
 };
 
 function notice(id) {

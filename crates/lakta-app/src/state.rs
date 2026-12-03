@@ -47,6 +47,8 @@ pub struct AppState {
     /// `LAKTA_FOLDERS` sets the folders: the folder settings are read-only.
     pub folders_from_env: bool,
     pub no_ocr: bool,
+    /// `settings.json` was broken at startup (and kept aside).
+    pub settings_broken: bool,
     pub windows_build: u32,
     /// Labels of the windows whose Acrylic backdrop took; the page paints
     /// itself translucent only there.
