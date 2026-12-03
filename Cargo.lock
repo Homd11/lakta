@@ -2039,7 +2039,7 @@ dependencies = [
 
 [[package]]
 name = "lakta-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "lakta-core",
  "lakta-windows",
@@ -2054,7 +2054,7 @@ dependencies = [
 
 [[package]]
 name = "lakta-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2064,7 +2064,7 @@ dependencies = [
 
 [[package]]
 name = "lakta-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "fastrand",
  "rusqlite",
@@ -2076,7 +2076,7 @@ dependencies = [
 
 [[package]]
 name = "lakta-windows"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "blake3",
  "lakta-core",
